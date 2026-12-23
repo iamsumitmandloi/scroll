@@ -1,30 +1,84 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility that Flutter provides. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
-
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-
-import 'package:scroll/main.dart';
+import 'package:scroll/src/app.dart';
+import 'package:scroll/src/bloc/app_role_cubit.dart';
+import 'package:scroll/src/data/data.dart';
+import 'package:scroll/src/domain/expense/backfill_pipeline.dart';
 
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(MyApp());
+  TestWidgetsFlutterBinding.ensureInitialized();
 
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
+  late final String demoJson;
 
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
+  setUpAll(() async {
+    demoJson = await rootBundle.loadString('assets/demo_sms.json');
+  });
+
+  testWidgets('ScrollApp end-to-end smoke test across Messages, Expenses, and Settings',
+      (tester) async {
+    final anchor = DateTime(2026, 12, 22, 12, 0);
+    final source = FakeSmsSource.fromJsonString(demoJson, clock: () => anchor);
+    final smsRepo = SmsRepositoryImpl(source: source, clock: () => anchor);
+    final expenseRepo = ExpenseRepositoryImpl(clock: () => anchor);
+    final settingsRepo = SettingsRepositoryImpl(inMemoryOnly: true);
+    final pipeline = BackfillPipeline(
+      smsRepository: smsRepo,
+      expenseRepository: expenseRepo,
+      settingsRepository: settingsRepo,
+    );
+    final roleCubit = AppRoleCubit(smsRepo, isWebOrNonAndroidOverride: true);
+
+    await tester.pumpWidget(
+      ScrollApp(
+        smsRepository: smsRepo,
+        expenseRepository: expenseRepo,
+        settingsRepository: settingsRepo,
+        backfillPipeline: pipeline,
+        appRoleCubit: roleCubit,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Verify Demo mode banner and Messages inbox tabs
+    expect(find.textContaining('Demo Mode'), findsOneWidget);
+    expect(find.text('Messages'), findsWidgets);
+    expect(find.text('Aarav Sharma'), findsOneWidget);
+    expect(find.text('Swiggy'), findsOneWidget);
+
+    // Filter to Transactions tab
+    await tester.tap(find.text('Transactions'));
+    await tester.pumpAndSettle();
+    expect(find.text('HDFC Bank'), findsOneWidget);
+    expect(find.text('Aarav Sharma'), findsNothing);
+
+    // Navigate to Expenses tab and verify spend overview excludes CC bill transfers
+    await tester.tap(find.text('Expenses'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('monthly_spend_card')), findsOneWidget);
+    expect(find.textContaining('Monthly spend (transfers excluded)'), findsOneWidget);
+
+    // Navigate to Settings tab and test live PII masking sandbox
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+    final sandboxInput = find.byKey(const Key('pii_sandbox_input'));
+    await tester.scrollUntilVisible(sandboxInput, 300);
+    await tester.enterText(
+      sandboxInput,
+      'Paid Rs.500 to swiggy@icici by +919876543210',
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('PHONE_1'), findsWidgets);
+
+    await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
-
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+    await tester.runAsync(() async {
+      await roleCubit.close();
+      await settingsRepo.dispose();
+      await expenseRepo.dispose();
+      await smsRepo.dispose();
+      await source.dispose();
+    });
   });
 }
