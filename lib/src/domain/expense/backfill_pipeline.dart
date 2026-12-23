@@ -1100,6 +1100,12 @@ class BackfillPipeline {
         candidateBatch.clear();
       }
     } on _BatchStopped catch (stop) {
+      if (stop.cause.reason == RetryLaterReason.notConfigured) {
+        await _queueMoneySms(
+          pendingToProcess.where((sms) => index[sms.id] == null),
+          effectiveSenders,
+        );
+      }
       return _stopForRetryLater(stop.progress, stop.cause, onProgress);
     }
 
@@ -1120,6 +1126,31 @@ class BackfillPipeline {
     final hh = local.hour.toString().padLeft(2, '0');
     final mm = local.minute.toString().padLeft(2, '0');
     return 'Paused: daily AI limit reached, resumes after $hh:$mm';
+  }
+
+  /// Saves new SMS that pass the money filter as pending. Without an AI key
+  /// nothing gets extracted, but cloud sync can still upload these.
+  Future<void> _queueMoneySms(
+    Iterable<SmsMessage> messages,
+    List<KnownSender> knownSenders,
+  ) async {
+    final now = DateTime.now().toUtc();
+    await _expenseRepository.saveMoneySmsBatch(<MoneySmsRecord>[
+      for (final sms in messages)
+        if (_smsFilter
+            .evaluateForExpense(sms, knownSenders: knownSenders)
+            .shouldExtract)
+          MoneySmsRecord(
+            smsId: sms.id,
+            threadId: sms.threadId,
+            sender: sms.address,
+            body: sms.body,
+            smsTime: sms.timestamp,
+            status: MoneySmsStatus.pending,
+            createdAt: now,
+            updatedAt: now,
+          ),
+    ]);
   }
 
   Future<BackfillProgress> _stopForRetryLater(

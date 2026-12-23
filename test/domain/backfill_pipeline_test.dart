@@ -992,6 +992,25 @@ void main() {
       );
     });
 
+    test('without Cloudflare creds every money SMS is queued as pending',
+        () async {
+      final base = DateTime.utc(2026, 12, 22, 10);
+      final expenseRepo = _InMemoryExpenseRepo();
+      final pipeline = BackfillPipeline(
+        smsRepository: _InMemorySmsRepo(_upiBatch(45, base)),
+        expenseRepository: expenseRepo,
+        settingsRepository: _InMemorySettingsRepo(demoSettings),
+      );
+
+      await pipeline.runBackfill();
+      expect(expenseRepo.moneySms.length, 45);
+      expect(
+        expenseRepo.moneySms.values.map((r) => r.status).toSet(),
+        <MoneySmsStatus>{MoneySmsStatus.pending},
+      );
+      expect(expenseRepo.moneySms.values.map((r) => r.attemptCount).toSet(), <int>{0});
+    });
+
     test('live SMS during quota is queued as pending, not failed', () async {
       final base = DateTime.utc(2026, 12, 22, 10);
       final expenseRepo = _InMemoryExpenseRepo();

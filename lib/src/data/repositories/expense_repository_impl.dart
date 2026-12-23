@@ -454,12 +454,11 @@ class ExpenseRepositoryImpl implements ExpenseRepository {
     switch (r.status) {
       case MoneySmsStatus.extracted:
       case MoneySmsStatus.failed:
+      case MoneySmsStatus.pending:
         return true;
       case MoneySmsStatus.filteredOut:
         final reason = r.dropReason ?? '';
         return reason.startsWith('ai_') && reason != _aiDisabledDropReason;
-      case MoneySmsStatus.pending:
-        return false;
     }
   }
 
@@ -479,6 +478,7 @@ class ExpenseRepositoryImpl implements ExpenseRepository {
                 (m.status.isIn(<String>[
                       MoneySmsStatus.extracted.name,
                       MoneySmsStatus.failed.name,
+                      MoneySmsStatus.pending.name,
                     ]) |
                     (m.status.equals(MoneySmsStatus.filteredOut.name) &
                         m.dropReason.like('ai_%') &

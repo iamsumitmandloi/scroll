@@ -33,10 +33,11 @@ class CloudSyncResult {
 /// Opt-in upload of money SMS to the user's own sync worker, so an agent can
 /// review them over MCP.
 ///
-/// Privacy rule: only rows the extractor actually looked at are candidates
-/// (see [ExpenseRepository.getUnsyncedMoneySms]), and each is re-checked with
-/// the same bank/UPI [SmsFilter] right before upload. OTPs, personal chats and
-/// login alerts never leave the phone. The worker refuses pure OTPs too.
+/// Privacy rule: only rows that got past the money filter are candidates, with
+/// or without AI extraction (see [ExpenseRepository.getUnsyncedMoneySms]), and
+/// each is re-checked with the same bank/UPI [SmsFilter] right before upload.
+/// OTPs, personal chats and login alerts never leave the phone. The worker
+/// refuses pure OTPs too.
 class MoneySmsCloudSync {
   MoneySmsCloudSync({
     required ExpenseRepository expenseRepository,

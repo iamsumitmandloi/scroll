@@ -68,8 +68,8 @@ abstract interface class ExpenseRepository {
   Future<Map<int, MoneySmsIndexEntry>> getMoneySmsIndex();
 
   /// Money SMS eligible for cloud sync that haven't been uploaded yet,
-  /// oldest first. Only rows the extractor actually looked at (extracted,
-  /// failed, or rejected by the AI); never rows the sender filter dropped
+  /// oldest first. Only rows that got past the money filter (extracted, failed,
+  /// rejected by the AI, or still queued for it); never rows the filter dropped
   /// (personal chats, OTPs, promos).
   Future<List<MoneySmsRecord>> getUnsyncedMoneySms({int limit = 100});
 
