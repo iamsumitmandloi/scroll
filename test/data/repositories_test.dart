@@ -333,7 +333,10 @@ void main() {
         database: db,
         clock: () => anchor,
       );
-      final settingsRepo = SettingsRepositoryImpl(inMemoryOnly: true);
+      final settingsRepo = SettingsRepositoryImpl(
+        inMemoryOnly: true,
+        initialSettings: const AppSettings(aiEngine: AiEngineType.demo),
+      );
 
       final pipeline = BackfillPipeline(
         smsRepository: smsRepo,
@@ -475,7 +478,10 @@ void main() {
       await ioSettings.dispose();
 
       // Web in-memory mode stores nothing to SharedPreferences.
-      final memSettings = SettingsRepositoryImpl(inMemoryOnly: true);
+      final memSettings = SettingsRepositoryImpl(
+        inMemoryOnly: true,
+        initialSettings: const AppSettings(aiEngine: AiEngineType.demo),
+      );
       await memSettings.updateUiDensity(UiDensity.cozy);
       expect((await memSettings.getSettings()).uiDensity, UiDensity.cozy);
       await memSettings.dispose();

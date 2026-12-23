@@ -352,6 +352,61 @@ void main() {
       await bloc.close();
     });
 
+    test('closing the screen during undo window still sends the message',
+        () async {
+      final bloc = ThreadDetailBloc(
+        smsRepository: mockSmsRepo,
+        expenseRepository: mockExpenseRepo,
+        undoSendDuration: const Duration(seconds: 5),
+      )..add(const ThreadDetailStarted(1));
+      await Future<void>.delayed(Duration.zero);
+
+      messagesController.add(const <SmsMessage>[]);
+      await bloc.stream.firstWhere((s) => !s.isLoading && s.thread != null);
+
+      bloc.add(const ThreadMessageSendQueued('Leaving the screen now'));
+      await bloc.stream.firstWhere((s) => s.pendingSend != null);
+
+      // User presses back inside the 5 s window: screen disposes the bloc.
+      await bloc.close();
+
+      verify(
+        () => mockSmsRepo.sendSms(
+          address: '+919820112233',
+          body: 'Leaving the screen now',
+          subscriptionId: 1,
+          scheduledAt: null,
+        ),
+      ).called(1);
+    });
+
+    test('closing after an undo does not send anything', () async {
+      final bloc = ThreadDetailBloc(
+        smsRepository: mockSmsRepo,
+        expenseRepository: mockExpenseRepo,
+        undoSendDuration: const Duration(seconds: 5),
+      )..add(const ThreadDetailStarted(1));
+      await Future<void>.delayed(Duration.zero);
+
+      messagesController.add(const <SmsMessage>[]);
+      await bloc.stream.firstWhere((s) => !s.isLoading && s.thread != null);
+
+      bloc.add(const ThreadMessageSendQueued('Undo me'));
+      await bloc.stream.firstWhere((s) => s.pendingSend != null);
+      bloc.add(const ThreadMessageSendCancelled());
+      await bloc.stream.firstWhere((s) => s.pendingSend == null);
+      await bloc.close();
+
+      verifyNever(
+        () => mockSmsRepo.sendSms(
+          address: any(named: 'address'),
+          body: any(named: 'body'),
+          subscriptionId: any(named: 'subscriptionId'),
+          scheduledAt: any(named: 'scheduledAt'),
+        ),
+      );
+    });
+
     test('send-now dispatches scheduled SMS on selected SIM', () async {
       final scheduled = DateTime(2026, 12, 23, 9, 0);
       final bloc = ThreadDetailBloc(
@@ -505,7 +560,10 @@ void main() {
 
     blocTest<SettingsCubit, SettingsState>(
       'SettingsCubit updates density, AI engine, Cloudflare credentials, and PII preview',
-      build: () => SettingsCubit(SettingsRepositoryImpl(inMemoryOnly: true)),
+      build: () => SettingsCubit(SettingsRepositoryImpl(
+        inMemoryOnly: true,
+        initialSettings: const AppSettings(aiEngine: AiEngineType.demo),
+      )),
       act: (cubit) async {
         await cubit.loadSettings();
         await cubit.setUiDensity(UiDensity.compact);
@@ -550,7 +608,10 @@ void main() {
       final source = FakeSmsSource(bundle: rootBundle, clock: () => anchor);
       final smsRepo = SmsRepositoryImpl(source: source, clock: () => anchor);
       final expenseRepo = ExpenseRepositoryImpl(clock: () => anchor);
-      final settingsRepo = SettingsRepositoryImpl(inMemoryOnly: true);
+      final settingsRepo = SettingsRepositoryImpl(
+        inMemoryOnly: true,
+        initialSettings: const AppSettings(aiEngine: AiEngineType.demo),
+      );
       final pipeline = BackfillPipeline(
         smsRepository: smsRepo,
         expenseRepository: expenseRepo,

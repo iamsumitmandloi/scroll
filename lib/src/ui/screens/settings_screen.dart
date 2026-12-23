@@ -38,6 +38,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final TextEditingController _cfTokenCtrl = TextEditingController();
   final TextEditingController _cfModelCtrl = TextEditingController();
   final TextEditingController _piiSandboxCtrl = TextEditingController();
+  final TextEditingController _syncUrlCtrl = TextEditingController();
+  final TextEditingController _syncTokenCtrl = TextEditingController();
+  bool _syncEnabled = false;
   bool _obscureToken = true;
   bool _initializedControllers = false;
 
@@ -77,6 +80,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _cfTokenCtrl.dispose();
     _cfModelCtrl.dispose();
     _piiSandboxCtrl.dispose();
+    _syncUrlCtrl.dispose();
+    _syncTokenCtrl.dispose();
     super.dispose();
   }
 
@@ -87,6 +92,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _cfTokenCtrl.text = state.settings.cloudflareApiToken ?? '';
     _cfModelCtrl.text = state.settings.cloudflareModel;
     _piiSandboxCtrl.text = state.piiPreviewInput;
+    _syncUrlCtrl.text = state.settings.cloudSyncUrl ?? '';
+    _syncTokenCtrl.text = state.settings.cloudSyncToken ?? '';
+    _syncEnabled = state.settings.cloudSyncEnabled;
   }
 
   Future<void> _showLabelDialog(
@@ -591,6 +599,72 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           label: const Text('Run SMS Expense Backfill Now'),
                         ),
                       ],
+                    ],
+                  ),
+                ),
+              ),
+              SizedBox(height: density.sectionSpacing),
+              const _SectionTitle('Money SMS sync (optional)'),
+              Card(
+                child: Padding(
+                  padding: density.cardPadding,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        'Uploads only bank/UPI SMS to your own sync server so an '
+                        'agent can review them. OTPs, personal chats and login '
+                        'alerts never leave this phone.',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                      SwitchListTile(
+                        key: const Key('cloud_sync_switch'),
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Sync money SMS'),
+                        value: _syncEnabled,
+                        onChanged: (v) => setState(() => _syncEnabled = v),
+                      ),
+                      TextField(
+                        key: const Key('cloud_sync_url_field'),
+                        controller: _syncUrlCtrl,
+                        keyboardType: TextInputType.url,
+                        decoration: const InputDecoration(
+                          labelText: 'Sync server URL',
+                          hintText: 'https://scroll-sync.<you>.workers.dev',
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      TextField(
+                        key: const Key('cloud_sync_token_field'),
+                        controller: _syncTokenCtrl,
+                        obscureText: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Device token',
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: <Widget>[
+                          FilledButton(
+                            key: const Key('cloud_sync_save_button'),
+                            onPressed: () => settingsCubit.saveCloudSync(
+                              enabled: _syncEnabled,
+                              url: _syncUrlCtrl.text,
+                              token: _syncTokenCtrl.text,
+                            ),
+                            child: const Text('Save sync settings'),
+                          ),
+                          const SizedBox(width: 8),
+                          if (settingsCubit.canCloudSyncNow &&
+                              settings.cloudSyncEnabled &&
+                              settings.hasCloudSyncConfig)
+                            TextButton(
+                              key: const Key('cloud_sync_now_button'),
+                              onPressed: settingsCubit.cloudSyncNow,
+                              child: const Text('Sync now'),
+                            ),
+                        ],
+                      ),
                     ],
                   ),
                 ),

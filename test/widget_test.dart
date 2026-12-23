@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:scroll/src/app.dart';
 import 'package:scroll/src/bloc/app_role_cubit.dart';
 import 'package:scroll/src/data/data.dart';
+import 'package:scroll/src/domain/entities/expense_entities.dart';
 import 'package:scroll/src/domain/expense/backfill_pipeline.dart';
 
 void main() {
@@ -22,7 +23,10 @@ void main() {
     final source = FakeSmsSource.fromJsonString(demoJson, clock: () => anchor);
     final smsRepo = SmsRepositoryImpl(source: source, clock: () => anchor);
     final expenseRepo = ExpenseRepositoryImpl(clock: () => anchor);
-    final settingsRepo = SettingsRepositoryImpl(inMemoryOnly: true);
+    final settingsRepo = SettingsRepositoryImpl(
+        inMemoryOnly: true,
+        initialSettings: const AppSettings(aiEngine: AiEngineType.demo),
+      );
     final pipeline = BackfillPipeline(
       smsRepository: smsRepo,
       expenseRepository: expenseRepo,
@@ -63,7 +67,11 @@ void main() {
     await tester.tap(find.text('Settings'));
     await tester.pumpAndSettle();
     final sandboxInput = find.byKey(const Key('pii_sandbox_input'));
-    await tester.scrollUntilVisible(sandboxInput, 300);
+    await tester.scrollUntilVisible(
+      sandboxInput,
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tester.enterText(
       sandboxInput,
       'Paid Rs.500 to swiggy@icici by +919876543210',

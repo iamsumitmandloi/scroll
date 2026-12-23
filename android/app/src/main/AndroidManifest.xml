@@ -96,6 +96,11 @@
             android:name=".SmsNotificationActionReceiver"
             android:exported="false" />
 
+        <!-- Internal: platform MMS service calls this when a download finishes -->
+        <receiver
+            android:name=".MmsDownloadedReceiver"
+            android:exported="false" />
+
         <!-- Internal SMS send/delivery status PendingIntent receiver -->
         <receiver
             android:name=".SmsSendStatusReceiver"

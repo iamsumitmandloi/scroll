@@ -63,6 +63,19 @@ abstract interface class ExpenseRepository {
     int offset = 0,
   });
 
+  /// Returns status info (no bodies) for EVERY `money_sms` row, keyed by SMS id.
+  /// Backfill uses this to skip SMS that were already processed.
+  Future<Map<int, MoneySmsIndexEntry>> getMoneySmsIndex();
+
+  /// Money SMS eligible for cloud sync that haven't been uploaded yet,
+  /// oldest first. Only rows the extractor actually looked at (extracted,
+  /// failed, or rejected by the AI); never rows the sender filter dropped
+  /// (personal chats, OTPs, promos).
+  Future<List<MoneySmsRecord>> getUnsyncedMoneySms({int limit = 100});
+
+  /// Marks rows as uploaded to the cloud sync.
+  Future<void> markMoneySmsSynced(List<int> smsIds, DateTime syncedAt);
+
   /// Fetches the `money_sms` record for [smsId], or `null` if unprocessed.
   Future<MoneySmsRecord?> getMoneySmsById(int smsId);
 

@@ -1,0 +1,33 @@
+{
+  // Scroll money-SMS sync + MCP. Nothing here is deployed until you run
+  // `npx wrangler deploy` (see README.md for the full list of steps).
+  "name": "scroll-sync",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-23",
+  // Needed by the OAuth library to fetch Client ID Metadata Documents safely.
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "workers_dev": true,
+  "vars": {
+    // Set to the deployed URL, e.g. https://scroll-sync.<you>.workers.dev
+    "PUBLIC_URL": "",
+    "OWNER_USER_ID": "owner"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "scroll-sync",
+      // Fill in after: npx wrangler d1 create scroll-sync
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "kv_namespaces": [
+    {
+      // OAuth grants/tokens (stored hashed by the library).
+      "binding": "OAUTH_KV",
+      // Fill in after: npx wrangler kv namespace create OAUTH_KV
+      "id": "00000000000000000000000000000000"
+    }
+  ]
+  // Secret (not in this file): OWNER_PASSPHRASE  ->  npx wrangler secret put OWNER_PASSPHRASE
+}

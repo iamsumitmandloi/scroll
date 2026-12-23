@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../domain/entities/expense_entities.dart';
+import '../domain/expense/money_sms_cloud_sync.dart';
 import '../domain/expense/pii_masker.dart';
 import '../domain/repositories/settings_repository.dart';
 import '../theme/app_theme.dart';
@@ -93,7 +94,9 @@ class SettingsCubit extends Cubit<SettingsState> {
   SettingsCubit(
     this._settingsRepository, {
     PiiMasker? piiMasker,
+    Future<CloudSyncResult> Function()? onCloudSyncNow,
   })  : _piiMasker = piiMasker ?? PiiMasker(),
+        _onCloudSyncNow = onCloudSyncNow,
         super(
           SettingsState(
             seedColorValue: AppTheme.defaultSeedColor.toARGB32(),
@@ -110,7 +113,53 @@ class SettingsCubit extends Cubit<SettingsState> {
 
   final SettingsRepository _settingsRepository;
   final PiiMasker _piiMasker;
+  final Future<CloudSyncResult> Function()? _onCloudSyncNow;
   StreamSubscription<AppSettings>? _settingsSub;
+
+  bool get canCloudSyncNow => _onCloudSyncNow != null;
+
+  /// Saves the money-SMS cloud sync settings (opt-in, off by default).
+  Future<void> saveCloudSync({
+    required bool enabled,
+    required String url,
+    required String token,
+  }) async {
+    final trimmedUrl = url.trim();
+    final trimmedToken = token.trim();
+    final updated = state.settings.copyWith(
+      cloudSyncEnabled: enabled,
+      cloudSyncUrl: trimmedUrl.isEmpty ? null : trimmedUrl,
+      clearCloudSyncUrl: trimmedUrl.isEmpty,
+      cloudSyncToken: trimmedToken.isEmpty ? null : trimmedToken,
+      clearCloudSyncToken: trimmedToken.isEmpty,
+    );
+    await _settingsRepository.updateSettings(updated);
+    emit(
+      state.copyWith(
+        settings: updated,
+        statusMessage: enabled
+            ? 'Money SMS sync is on'
+            : 'Money SMS sync is off',
+      ),
+    );
+  }
+
+  /// Runs one upload now and reports the result in [SettingsState.statusMessage].
+  Future<void> cloudSyncNow() async {
+    final run = _onCloudSyncNow;
+    if (run == null) return;
+    final r = await run();
+    final String msg;
+    if (!r.ran) {
+      msg = 'Turn on sync and add the URL and token first';
+    } else if (r.error != null) {
+      msg = 'Sync stopped: ${r.error}';
+    } else {
+      msg = 'Synced ${r.uploaded} money SMS'
+          '${r.keptLocal > 0 ? ', kept ${r.keptLocal} on the phone' : ''}';
+    }
+    if (!isClosed) emit(state.copyWith(statusMessage: msg));
+  }
 
   Future<void> loadSettings() async {
     emit(state.copyWith(isLoading: true, clearError: true));

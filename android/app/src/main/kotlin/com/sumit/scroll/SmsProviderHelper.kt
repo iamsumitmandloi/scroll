@@ -513,7 +513,7 @@ object SmsProviderHelper {
         try {
             resolver.query(
                 Telephony.Mms.CONTENT_URI,
-                arrayOf("_id", "thread_id", "date", "msg_box", "read", "sub_id", "sub"),
+                arrayOf("_id", "thread_id", "date", "msg_box", "read", "sub_id", "sub", "m_type"),
                 "thread_id = ?",
                 arrayOf(threadId.toString()),
                 "date DESC, _id DESC",
@@ -524,6 +524,7 @@ object SmsProviderHelper {
                 val readIdx = cursor.getColumnIndex("read")
                 val subIdx = cursor.getColumnIndex("sub_id")
                 val subjIdx = cursor.getColumnIndex("sub")
+                val mTypeIdx = cursor.getColumnIndex("m_type")
 
                 var readRows = 0
                 while (readRows < limit && cursor.moveToNext()) {
@@ -536,7 +537,14 @@ object SmsProviderHelper {
                     val subject = if (subjIdx >= 0) cursor.getString(subjIdx) else null
 
                     val address = queryMmsAddress(resolver, mmsId, msgBox) ?: "MMS"
-                    val (bodyText, attachmentUris) = queryMmsParts(resolver, mmsId)
+                    val (partsText, attachmentUris) = queryMmsParts(resolver, mmsId)
+                    val mType = if (mTypeIdx >= 0) cursor.getInt(mTypeIdx) else 0
+                    // m_type 130 = notification-ind: download hasn't finished.
+                    val bodyText = if (partsText.isEmpty() && attachmentUris.isEmpty() && mType == 130) {
+                        "Multimedia message (not downloaded yet)"
+                    } else {
+                        partsText
+                    }
                     val isIncoming = msgBox == Telephony.Mms.MESSAGE_BOX_INBOX
                     val status = when (msgBox) {
                         Telephony.Mms.MESSAGE_BOX_INBOX -> SmsStatusDto.RECEIVED
@@ -1040,11 +1048,16 @@ object SmsProviderHelper {
         val exposedMessageId = -rawMmsId
 
         return try {
+            val parts = MmsPduHelper.collectParts(context, body, attachmentUris)
+            // Save addresses + parts on the outbox row so the sent bubble
+            // shows its text and pictures (was an empty row before).
+            if (insertedUri != null) {
+                MmsProviderWriter.completeOutgoing(context, rawMmsId, cleanAddresses, parts)
+            }
             val pduUri = MmsPduHelper.buildSendReqPduUri(
                 context = context,
                 addresses = cleanAddresses,
-                body = body,
-                attachmentUris = attachmentUris,
+                parts = parts,
             )
             val smsManager = resolveSmsManager(context, resolvedSubId)
             val sentIntent = Intent(context, SmsSendStatusReceiver::class.java).apply {
@@ -1222,6 +1235,14 @@ object SmsProviderHelper {
         } catch (_: Throwable) {
         }
     }
+
+    /** SmsManager for a SIM (or the default one), for MMS download. */
+    fun smsManagerFor(context: Context, subscriptionId: Int?): SmsManager =
+        resolveSmsManager(context, subscriptionId)
+
+    /** Text (joined) and attachment URIs of an MMS, read from the provider. */
+    fun readMmsParts(context: Context, mmsId: Long): Pair<String, List<String>> =
+        queryMmsParts(context.contentResolver, mmsId)
 
     private fun resolveSmsManager(context: Context, subscriptionId: Int?): SmsManager {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

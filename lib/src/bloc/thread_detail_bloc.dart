@@ -578,21 +578,7 @@ class ThreadDetailBloc extends Bloc<ThreadDetailEvent, ThreadDetailState> {
       ),
     );
     try {
-      if (pending.attachmentUris.isNotEmpty) {
-        await _smsRepository.sendMms(
-          addresses: <String>[pending.address],
-          body: pending.body.isEmpty ? null : pending.body,
-          attachmentUris: pending.attachmentUris,
-          subscriptionId: pending.subscriptionId,
-        );
-      } else {
-        await _smsRepository.sendSms(
-          address: pending.address,
-          body: pending.body,
-          subscriptionId: pending.subscriptionId,
-          scheduledAt: pending.scheduledAt,
-        );
-      }
+      await _sendThroughRepository(pending);
       if (isClosed) return;
       emit(
         state.copyWith(
@@ -669,10 +655,41 @@ class ThreadDetailBloc extends Bloc<ThreadDetailEvent, ThreadDetailState> {
     }
   }
 
+  /// Hands [pending] to the repository. Used by the normal dispatch path and
+  /// by [close], so both send the exact same way.
+  Future<void> _sendThroughRepository(PendingSendMessage pending) async {
+    if (pending.attachmentUris.isNotEmpty) {
+      await _smsRepository.sendMms(
+        addresses: <String>[pending.address],
+        body: pending.body.isEmpty ? null : pending.body,
+        attachmentUris: pending.attachmentUris,
+        subscriptionId: pending.subscriptionId,
+      );
+    } else {
+      await _smsRepository.sendSms(
+        address: pending.address,
+        body: pending.body,
+        subscriptionId: pending.subscriptionId,
+        scheduledAt: pending.scheduledAt,
+      );
+    }
+  }
+
   @override
   Future<void> close() async {
     _undoTimer?.cancel();
     unawaited(_messagesSub?.cancel());
+    // Leaving the screen during the undo window means "I didn't undo", so the
+    // queued message must still go out. The repository outlives this bloc.
+    final pending = state.pendingSend;
+    if (pending != null) {
+      try {
+        await _sendThroughRepository(pending);
+      } catch (_) {
+        // Nothing left to show the error on. The repository / platform layer
+        // records a failed send in the provider, so the thread shows it.
+      }
+    }
     return super.close();
   }
 }

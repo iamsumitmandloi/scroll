@@ -406,6 +406,14 @@ class BackfillPipeline {
   bool _cancelRequested = false;
   Future<BackfillProgress>? _activeBackfillFuture;
 
+  /// Failed extractions are retried on later runs, up to this many tries.
+  /// Quota / network / missing-credential stops never count as a try.
+  static const int maxExtractionAttempts = 3;
+
+  /// How far back an incremental scan re-reads before the last watermark,
+  /// to catch SMS that landed with slightly older timestamps.
+  static const Duration watermarkOverlap = Duration(days: 2);
+
   static ExtractionEngine _defaultEngineResolver(AppSettings settings) {
     switch (settings.aiEngine) {
       case AiEngineType.cloudflareWorkersAi:
@@ -416,9 +424,17 @@ class BackfillPipeline {
             model: settings.cloudflareModel,
           );
         }
-        return const CannedExtractionEngine();
-      case AiEngineType.demo:
+        // No silent regex fallback: wait for creds, keep SMS queued.
+        return const UnconfiguredExtractionEngine(
+          AiEngineType.cloudflareWorkersAi,
+          'Add your Cloudflare account ID and API token in Settings to turn on AI extraction.',
+        );
       case AiEngineType.onDevice:
+        return const UnconfiguredExtractionEngine(
+          AiEngineType.onDevice,
+          'On-device AI is not built yet. Pick Cloudflare Workers AI in Settings.',
+        );
+      case AiEngineType.demo:
       case AiEngineType.off:
         return const CannedExtractionEngine();
     }
@@ -527,9 +543,10 @@ class BackfillPipeline {
     }
 
     final engine = _engineResolver(settings);
+    final existing = await _expenseRepository.getMoneySmsById(sms.id);
     try {
       final extraction = await engine.extractSingle(sms, settings: settings);
-      return await _persistExtraction(
+      final outcome = await _persistExtraction(
         sms: sms,
         extraction: extraction,
         manuallyIncluded: manuallyIncluded,
@@ -538,6 +555,43 @@ class BackfillPipeline {
         dedupeWindow: Duration(minutes: settings.dedupeWindowMinutes),
         now: now,
       );
+      if (outcome.smsRecord.status == MoneySmsStatus.failed) {
+        final counted = outcome.smsRecord.copyWith(
+          attemptCount: (existing?.attemptCount ?? 0) + 1,
+        );
+        await _expenseRepository.saveMoneySms(counted);
+        return LiveSmsExpenseOutcome(
+          smsRecord: counted,
+          transaction: outcome.transaction,
+          wasMerged: outcome.wasMerged,
+          notificationSummary: outcome.notificationSummary,
+        );
+      }
+      return outcome;
+    } on ExtractionRetryLaterException catch (e) {
+      // Quota / offline / no creds: queue it. Backfill picks pending rows up
+      // on the next run, and it doesn't count as a failed try.
+      final queued = MoneySmsRecord(
+        smsId: sms.id,
+        threadId: sms.threadId,
+        sender: sms.address,
+        body: sms.body,
+        smsTime: sms.timestamp,
+        status: MoneySmsStatus.pending,
+        manuallyIncluded: manuallyIncluded,
+        errorMessage: e.message,
+        attemptCount: existing?.attemptCount ?? 0,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      );
+      await _expenseRepository.saveMoneySms(queued);
+      if (e.reason == RetryLaterReason.quota && e.retryAfter != null) {
+        final prev = await _expenseRepository.getBackfillProgress();
+        await _expenseRepository.saveBackfillProgress(
+          prev.copyWith(pausedUntil: e.retryAfter),
+        );
+      }
+      return LiveSmsExpenseOutcome(smsRecord: queued);
     } catch (e) {
       final failedRecord = MoneySmsRecord(
         smsId: sms.id,
@@ -548,7 +602,8 @@ class BackfillPipeline {
         status: MoneySmsStatus.failed,
         manuallyIncluded: manuallyIncluded,
         errorMessage: e.toString(),
-        createdAt: now,
+        attemptCount: (existing?.attemptCount ?? 0) + 1,
+        createdAt: existing?.createdAt ?? now,
         updatedAt: now,
       );
       await _expenseRepository.saveMoneySms(failedRecord);
@@ -759,12 +814,45 @@ class BackfillPipeline {
       );
     }
 
+    final previousProgress = await _expenseRepository.getBackfillProgress();
+    final nowUtc = DateTime.now().toUtc();
+    final pausedUntil = previousProgress.pausedUntil;
+    if (!forceReprocess &&
+        pausedUntil != null &&
+        nowUtc.isBefore(pausedUntil.toUtc())) {
+      // Daily AI quota is used up. Don't burn calls that will just 429.
+      final waiting = previousProgress.copyWith(
+        isRunning: false,
+        currentBatchInfo: _quotaPausedLabel(pausedUntil),
+      );
+      onProgress?.call(waiting);
+      return waiting;
+    }
+
     final effectiveDepth = depthOverride ?? settings.backfillDepth;
-    final batchSize = settings.backfillBatchSize.clamp(10, 20);
+    final batchSize = settings.backfillBatchSize.clamp(
+      AppSettings.minBackfillBatchSize,
+      AppSettings.maxBackfillBatchSize,
+    );
     final dedupeWindow = Duration(minutes: settings.dedupeWindowMinutes);
-    final since = effectiveDepth == BackfillDepth.last12Months
-        ? DateTime.now().toUtc().subtract(const Duration(days: 365))
+    final depthSince = effectiveDepth == BackfillDepth.last12Months
+        ? nowUtc.subtract(const Duration(days: 365))
         : null;
+
+    // Incremental scan: if a previous full scan already covered this range,
+    // only re-read the inbox from its watermark (minus an overlap).
+    final prevWatermark = previousProgress.scanWatermark;
+    final prevFloor = previousProgress.scanFloor;
+    final rangeCovered = prevFloor == null ||
+        (depthSince != null && !depthSince.isBefore(prevFloor));
+    final useWatermark =
+        !forceReprocess && prevWatermark != null && rangeCovered;
+    DateTime? scanSince = depthSince;
+    if (useWatermark) {
+      final wm = prevWatermark.toUtc().subtract(watermarkOverlap);
+      scanSince =
+          (depthSince == null || wm.isAfter(depthSince)) ? wm : depthSince;
+    }
 
     final knownSenders = await _expenseRepository.getKnownSenders();
     final effectiveSenders =
@@ -774,13 +862,13 @@ class BackfillPipeline {
     final effectiveCategories =
         categories.isEmpty ? StarterCategories.defaults : categories;
 
-    // 1. Scan historical SMS pages and determine which messages still need processing.
+    // 1. Scan historical SMS pages.
     final allMessages = <SmsMessage>[];
     const pageSize = 100;
     var page = 0;
     while (true) {
       final slice = await _smsRepository.queryMessagesForBackfill(
-        since: since,
+        since: scanSince,
         page: page,
         pageSize: pageSize,
       );
@@ -789,81 +877,140 @@ class BackfillPipeline {
       if (slice.length < pageSize) break;
       page++;
     }
+    DateTime? newestScanned;
+    for (final m in allMessages) {
+      if (newestScanned == null || m.timestamp.isAfter(newestScanned)) {
+        newestScanned = m.timestamp;
+      }
+    }
 
-    final existingRecords = await _expenseRepository.getMoneySms(limit: 10000);
-    final recordBySmsId = <int, MoneySmsRecord>{
-      for (final r in existingRecords) r.smsId: r,
-    };
+    // 2. What's already done? Index covers EVERY money_sms row (no 10k cap).
+    final index = await _expenseRepository.getMoneySmsIndex();
 
+    // Older rows the incremental scan didn't re-read but that still need
+    // work: queued (pending) and failed-but-retryable. Rebuilt from money_sms.
+    if (useWatermark) {
+      final seen = <int>{for (final m in allMessages) m.id};
+      for (final status in const <MoneySmsStatus>[
+        MoneySmsStatus.pending,
+        MoneySmsStatus.failed,
+      ]) {
+        final rows =
+            await _expenseRepository.getMoneySms(status: status, limit: 100000);
+        for (final r in rows) {
+          if (seen.contains(r.smsId)) continue;
+          if (scanSince != null && !r.smsTime.isBefore(scanSince)) continue;
+          if (depthSince != null && r.smsTime.isBefore(depthSince)) continue;
+          seen.add(r.smsId);
+          allMessages.add(
+            SmsMessage(
+              id: r.smsId,
+              threadId: r.threadId,
+              address: r.sender,
+              body: r.body,
+              timestamp: r.smsTime,
+              isIncoming: true,
+              status: SmsStatus.received,
+            ),
+          );
+        }
+      }
+    }
+
+    final attemptsBySmsId = <int, int>{};
     final pendingToProcess = <SmsMessage>[];
     for (final sms in allMessages) {
-      final existing = recordBySmsId[sms.id];
+      final existing = index[sms.id];
       if (!forceReprocess && existing != null) {
         if (existing.status == MoneySmsStatus.extracted) continue;
         if (existing.status == MoneySmsStatus.filteredOut &&
             !existing.manuallyIncluded) {
           continue;
         }
+        if (existing.status == MoneySmsStatus.failed &&
+            existing.attemptCount >= maxExtractionAttempts) {
+          continue; // gave up on this one; manual "Missed one?" still works
+        }
       }
+      attemptsBySmsId[sms.id] =
+          forceReprocess ? 0 : (existing?.attemptCount ?? 0);
       pendingToProcess.add(sms);
     }
 
     // Sort oldest -> newest so chronological deduplication and balances align naturally.
     pendingToProcess.sort((a, b) => a.timestamp.compareTo(b.timestamp));
 
-    final previousProgress = await _expenseRepository.getBackfillProgress();
+    // The watermark only moves when a run gets through everything it scanned.
+    BackfillProgress withScanComplete(BackfillProgress p) {
+      final watermark = (newestScanned != null &&
+              (prevWatermark == null || newestScanned.isAfter(prevWatermark)))
+          ? newestScanned
+          : prevWatermark;
+      final floor = useWatermark ? prevFloor : depthSince;
+      return p.copyWith(
+        scanWatermark: watermark,
+        scanFloor: floor,
+        clearScanFloor: floor == null,
+        clearPausedUntil: true,
+      );
+    }
+
     if (pendingToProcess.isEmpty) {
-      final preservedProgress = forceReprocess
-          ? BackfillProgress(
-              isRunning: false,
-              isCompleted: true,
-              totalCandidateSms: 0,
-              processedSms: 0,
-              extractedCount: 0,
-              filteredOutCount: 0,
-              failedCount: 0,
-              mergedCount: 0,
-              startedAt: DateTime.now().toUtc(),
-              completedAt: DateTime.now().toUtc(),
-              currentBatchInfo: 'Up to date',
-            )
-          : previousProgress.copyWith(
-              isRunning: false,
-              isCompleted: true,
-              completedAt:
-                  previousProgress.completedAt ?? DateTime.now().toUtc(),
-              currentBatchInfo: 'Up to date',
-            );
+      final preservedProgress = withScanComplete(
+        forceReprocess
+            ? BackfillProgress(
+                isRunning: false,
+                isCompleted: true,
+                totalCandidateSms: 0,
+                processedSms: 0,
+                extractedCount: 0,
+                filteredOutCount: 0,
+                failedCount: 0,
+                mergedCount: 0,
+                startedAt: DateTime.now().toUtc(),
+                completedAt: DateTime.now().toUtc(),
+                currentBatchInfo: 'Up to date',
+              )
+            : previousProgress.copyWith(
+                isRunning: false,
+                isCompleted: true,
+                completedAt:
+                    previousProgress.completedAt ?? DateTime.now().toUtc(),
+                currentBatchInfo: 'Up to date',
+              ),
+      );
       await _expenseRepository.saveBackfillProgress(preservedProgress);
       onProgress?.call(preservedProgress);
       return preservedProgress;
     }
 
-    final isIncrementalResume = !forceReprocess;
+    // Counters: a finished run starts fresh next time, so totals don't grow
+    // forever. A paused/stopped run carries its counters over.
+    final isResumeOfUnfinished = !forceReprocess && !previousProgress.isCompleted;
     final baseProcessed =
-        isIncrementalResume ? previousProgress.processedSms : 0;
-    final totalCandidates = isIncrementalResume
-        ? (!previousProgress.isCompleted &&
-                previousProgress.totalCandidateSms >=
-                    baseProcessed + pendingToProcess.length
-            ? previousProgress.totalCandidateSms
-            : baseProcessed + pendingToProcess.length)
-        : pendingToProcess.length;
-    final startedAt = previousProgress.startedAt ?? DateTime.now().toUtc();
+        isResumeOfUnfinished ? previousProgress.processedSms : 0;
+    final totalCandidates = baseProcessed + pendingToProcess.length;
+    final startedAt = isResumeOfUnfinished
+        ? (previousProgress.startedAt ?? DateTime.now().toUtc())
+        : DateTime.now().toUtc();
 
     var progress = BackfillProgress(
       isRunning: true,
       isCompleted: false,
       totalCandidateSms: totalCandidates,
       processedSms: baseProcessed,
-      extractedCount: forceReprocess ? 0 : previousProgress.extractedCount,
-      filteredOutCount: forceReprocess ? 0 : previousProgress.filteredOutCount,
-      failedCount: forceReprocess ? 0 : previousProgress.failedCount,
-      mergedCount: forceReprocess ? 0 : previousProgress.mergedCount,
+      extractedCount:
+          isResumeOfUnfinished ? previousProgress.extractedCount : 0,
+      filteredOutCount:
+          isResumeOfUnfinished ? previousProgress.filteredOutCount : 0,
+      failedCount: isResumeOfUnfinished ? previousProgress.failedCount : 0,
+      mergedCount: isResumeOfUnfinished ? previousProgress.mergedCount : 0,
       lastProcessedSmsId: previousProgress.lastProcessedSmsId,
       lastProcessedSmsTime: previousProgress.lastProcessedSmsTime,
       startedAt: startedAt,
       currentBatchInfo: 'Scanning ${pendingToProcess.length} messages',
+      scanWatermark: prevWatermark,
+      scanFloor: prevFloor,
     );
     await _expenseRepository.saveBackfillProgress(progress);
     onProgress?.call(progress);
@@ -872,58 +1019,76 @@ class BackfillPipeline {
     final candidateBatch = <SmsMessage>[];
     final manualOverrides = <int, bool>{};
 
-    for (final sms in pendingToProcess) {
-      if (_cancelRequested) {
-        progress = progress.copyWith(
-          isRunning: false,
-          isCompleted: false,
-          currentBatchInfo: 'Paused',
+    try {
+      for (final sms in pendingToProcess) {
+        if (_cancelRequested) {
+          progress = progress.copyWith(
+            isRunning: false,
+            isCompleted: false,
+            currentBatchInfo: 'Paused',
+          );
+          await _expenseRepository.saveBackfillProgress(progress);
+          onProgress?.call(progress);
+          return progress;
+        }
+
+        final manuallyIncluded = index[sms.id]?.manuallyIncluded ?? false;
+        final filterResult = _smsFilter.evaluateForExpense(
+          sms,
+          knownSenders: effectiveSenders,
+          manuallyIncluded: manuallyIncluded,
         );
-        await _expenseRepository.saveBackfillProgress(progress);
-        onProgress?.call(progress);
-        return progress;
+
+        if (!filterResult.shouldExtract) {
+          final now = DateTime.now().toUtc();
+          await _expenseRepository.saveMoneySms(
+            MoneySmsRecord(
+              smsId: sms.id,
+              threadId: sms.threadId,
+              sender: sms.address,
+              body: sms.body,
+              smsTime: sms.timestamp,
+              status: MoneySmsStatus.filteredOut,
+              dropReason: filterResult.dropReason,
+              manuallyIncluded: manuallyIncluded,
+              createdAt: now,
+              updatedAt: now,
+            ),
+          );
+          progress = progress.copyWith(
+            processedSms: progress.processedSms + 1,
+            filteredOutCount: progress.filteredOutCount + 1,
+            lastProcessedSmsId: sms.id,
+            lastProcessedSmsTime: sms.timestamp,
+          );
+          continue;
+        }
+
+        candidateBatch.add(sms);
+        manualOverrides[sms.id] = manuallyIncluded;
+
+        if (candidateBatch.length >= batchSize) {
+          progress = await _processBatch(
+            batch: List<SmsMessage>.from(candidateBatch),
+            manualOverrides: manualOverrides,
+            attemptsBySmsId: attemptsBySmsId,
+            engine: engine,
+            settings: settings,
+            knownMerchants: knownMerchants,
+            categories: effectiveCategories,
+            dedupeWindow: dedupeWindow,
+            progress: progress,
+            onProgress: onProgress,
+          );
+          candidateBatch.clear();
+        }
       }
 
-      final existingRecord = recordBySmsId[sms.id];
-      final manuallyIncluded = existingRecord?.manuallyIncluded ?? false;
-      final filterResult = _smsFilter.evaluateForExpense(
-        sms,
-        knownSenders: effectiveSenders,
-        manuallyIncluded: manuallyIncluded,
-      );
-
-      if (!filterResult.shouldExtract) {
-        final now = DateTime.now().toUtc();
-        await _expenseRepository.saveMoneySms(
-          MoneySmsRecord(
-            smsId: sms.id,
-            threadId: sms.threadId,
-            sender: sms.address,
-            body: sms.body,
-            smsTime: sms.timestamp,
-            status: MoneySmsStatus.filteredOut,
-            dropReason: filterResult.dropReason,
-            manuallyIncluded: manuallyIncluded,
-            createdAt: existingRecord?.createdAt ?? now,
-            updatedAt: now,
-          ),
-        );
-        progress = progress.copyWith(
-          processedSms: progress.processedSms + 1,
-          filteredOutCount: progress.filteredOutCount + 1,
-          lastProcessedSmsId: sms.id,
-          lastProcessedSmsTime: sms.timestamp,
-        );
-        continue;
-      }
-
-      candidateBatch.add(sms);
-      manualOverrides[sms.id] = manuallyIncluded;
-
-      if (candidateBatch.length >= batchSize) {
+      if (candidateBatch.isNotEmpty && !_cancelRequested) {
         progress = await _processBatch(
           batch: List<SmsMessage>.from(candidateBatch),
           manualOverrides: manualOverrides,
+          attemptsBySmsId: attemptsBySmsId,
           engine: engine,
           settings: settings,
           knownMerchants: knownMerchants,
@@ -934,21 +1099,8 @@ class BackfillPipeline {
         );
         candidateBatch.clear();
       }
-    }
-
-    if (candidateBatch.isNotEmpty && !_cancelRequested) {
-      progress = await _processBatch(
-        batch: List<SmsMessage>.from(candidateBatch),
-        manualOverrides: manualOverrides,
-        engine: engine,
-        settings: settings,
-        knownMerchants: knownMerchants,
-        categories: effectiveCategories,
-        dedupeWindow: dedupeWindow,
-        progress: progress,
-        onProgress: onProgress,
-      );
-      candidateBatch.clear();
+    } on _BatchStopped catch (stop) {
+      return _stopForRetryLater(stop.progress, stop.cause, onProgress);
     }
 
     progress = progress.copyWith(
@@ -957,14 +1109,52 @@ class BackfillPipeline {
       completedAt: _cancelRequested ? null : DateTime.now().toUtc(),
       currentBatchInfo: _cancelRequested ? 'Paused' : 'Completed',
     );
+    if (!_cancelRequested) progress = withScanComplete(progress);
     await _expenseRepository.saveBackfillProgress(progress);
     onProgress?.call(progress);
     return progress;
   }
 
+  static String _quotaPausedLabel(DateTime resumeAt) {
+    final local = resumeAt.toLocal();
+    final hh = local.hour.toString().padLeft(2, '0');
+    final mm = local.minute.toString().padLeft(2, '0');
+    return 'Paused: daily AI limit reached, resumes after $hh:$mm';
+  }
+
+  Future<BackfillProgress> _stopForRetryLater(
+    BackfillProgress progress,
+    ExtractionRetryLaterException cause,
+    void Function(BackfillProgress progress)? onProgress,
+  ) async {
+    final String label;
+    switch (cause.reason) {
+      case RetryLaterReason.quota:
+        final resume = cause.retryAfter ??
+            ExtractionRetryLaterException.nextQuotaReset(DateTime.now());
+        label = _quotaPausedLabel(resume);
+      case RetryLaterReason.transient:
+        label = 'Paused: AI not reachable, will retry on next run';
+      case RetryLaterReason.notConfigured:
+        label = cause.message;
+    }
+    final stopped = progress.copyWith(
+      isRunning: false,
+      isCompleted: false,
+      currentBatchInfo: label,
+      lastError: cause.message,
+      pausedUntil:
+          cause.reason == RetryLaterReason.quota ? cause.retryAfter : null,
+    );
+    await _expenseRepository.saveBackfillProgress(stopped);
+    onProgress?.call(stopped);
+    return stopped;
+  }
+
   Future<BackfillProgress> _processBatch({
     required List<SmsMessage> batch,
     required Map<int, bool> manualOverrides,
+    required Map<int, int> attemptsBySmsId,
     required ExtractionEngine engine,
     required AppSettings settings,
     required List<Merchant> knownMerchants,
@@ -982,35 +1172,50 @@ class BackfillPipeline {
     List<ExtractionResult> extractions;
     try {
       extractions = await engine.extractBatch(batch, settings: settings);
-    } catch (e) {
-      final now = DateTime.now().toUtc();
-      final failedRecords = batch
-          .map(
-            (sms) => MoneySmsRecord(
-              smsId: sms.id,
-              threadId: sms.threadId,
-              sender: sms.address,
-              body: sms.body,
-              smsTime: sms.timestamp,
-              status: MoneySmsStatus.failed,
-              manuallyIncluded: manualOverrides[sms.id] ?? false,
-              errorMessage: e.toString(),
-              createdAt: now,
-              updatedAt: now,
-            ),
-          )
-          .toList(growable: false);
-      await _expenseRepository.saveMoneySmsBatch(failedRecords);
-      nextProgress = nextProgress.copyWith(
-        processedSms: nextProgress.processedSms + batch.length,
-        failedCount: nextProgress.failedCount + batch.length,
-        lastProcessedSmsId: batch.last.id,
-        lastProcessedSmsTime: batch.last.timestamp,
-        lastError: e.toString(),
+    } on ExtractionRetryLaterException catch (e) {
+      // Nothing in this batch is marked: it stays queued for the next run.
+      throw _BatchStopped(nextProgress, e);
+    } on ExtractionTruncatedException catch (e) {
+      if (batch.length > 1) {
+        // Same input = same cut-off output. Halve it and try each half.
+        final mid = batch.length ~/ 2;
+        var p = nextProgress;
+        for (final half in <List<SmsMessage>>[
+          batch.sublist(0, mid),
+          batch.sublist(mid),
+        ]) {
+          p = await _processBatch(
+            batch: half,
+            manualOverrides: manualOverrides,
+            attemptsBySmsId: attemptsBySmsId,
+            engine: engine,
+            settings: settings,
+            knownMerchants: knownMerchants,
+            categories: categories,
+            dedupeWindow: dedupeWindow,
+            progress: p,
+            onProgress: onProgress,
+          );
+        }
+        return p;
+      }
+      return _markBatchFailed(
+        batch,
+        e,
+        manualOverrides,
+        attemptsBySmsId,
+        nextProgress,
+        onProgress,
       );
-      await _expenseRepository.saveBackfillProgress(nextProgress);
-      onProgress?.call(nextProgress);
-      return nextProgress;
+    } catch (e) {
+      return _markBatchFailed(
+        batch,
+        e,
+        manualOverrides,
+        attemptsBySmsId,
+        nextProgress,
+        onProgress,
+      );
     }
 
     final bySmsId = <int, ExtractionResult>{
@@ -1031,6 +1236,7 @@ class BackfillPipeline {
             status: MoneySmsStatus.failed,
             manuallyIncluded: manualOverrides[sms.id] ?? false,
             errorMessage: 'missing_extraction_result',
+            attemptCount: (attemptsBySmsId[sms.id] ?? 0) + 1,
             createdAt: now,
             updatedAt: now,
           ),
@@ -1053,6 +1259,13 @@ class BackfillPipeline {
         dedupeWindow: dedupeWindow,
         now: now,
       );
+      if (outcome.smsRecord.status == MoneySmsStatus.failed) {
+        await _expenseRepository.saveMoneySms(
+          outcome.smsRecord.copyWith(
+            attemptCount: (attemptsBySmsId[sms.id] ?? 0) + 1,
+          ),
+        );
+      }
 
       nextProgress = nextProgress.copyWith(
         processedSms: nextProgress.processedSms + 1,
@@ -1076,6 +1289,45 @@ class BackfillPipeline {
     await _expenseRepository.saveBackfillProgress(nextProgress);
     onProgress?.call(nextProgress);
     return nextProgress;
+  }
+
+  Future<BackfillProgress> _markBatchFailed(
+    List<SmsMessage> batch,
+    Object error,
+    Map<int, bool> manualOverrides,
+    Map<int, int> attemptsBySmsId,
+    BackfillProgress progress,
+    void Function(BackfillProgress progress)? onProgress,
+  ) async {
+    final now = DateTime.now().toUtc();
+    final failedRecords = batch
+        .map(
+          (sms) => MoneySmsRecord(
+            smsId: sms.id,
+            threadId: sms.threadId,
+            sender: sms.address,
+            body: sms.body,
+            smsTime: sms.timestamp,
+            status: MoneySmsStatus.failed,
+            manuallyIncluded: manualOverrides[sms.id] ?? false,
+            errorMessage: error.toString(),
+            attemptCount: (attemptsBySmsId[sms.id] ?? 0) + 1,
+            createdAt: now,
+            updatedAt: now,
+          ),
+        )
+        .toList(growable: false);
+    await _expenseRepository.saveMoneySmsBatch(failedRecords);
+    final next = progress.copyWith(
+      processedSms: progress.processedSms + batch.length,
+      failedCount: progress.failedCount + batch.length,
+      lastProcessedSmsId: batch.last.id,
+      lastProcessedSmsTime: batch.last.timestamp,
+      lastError: error.toString(),
+    );
+    await _expenseRepository.saveBackfillProgress(next);
+    onProgress?.call(next);
+    return next;
   }
 
   Future<LiveSmsExpenseOutcome> _persistExtraction({
@@ -1275,4 +1527,12 @@ class BackfillPipeline {
       updatedAt: now,
     );
   }
+}
+
+/// Internal signal: the engine said "retry later" mid-run. Carries the
+/// progress so far (filtered-out SMS counted) up to the run loop.
+class _BatchStopped implements Exception {
+  const _BatchStopped(this.progress, this.cause);
+  final BackfillProgress progress;
+  final ExtractionRetryLaterException cause;
 }

@@ -9,6 +9,7 @@ import 'package:scroll/src/bloc/organize_cubit.dart';
 import 'package:scroll/src/bloc/thread_detail_bloc.dart';
 import 'package:scroll/src/bloc/threads_bloc.dart';
 import 'package:scroll/src/data/data.dart';
+import 'package:scroll/src/domain/entities/expense_entities.dart';
 import 'package:scroll/src/domain/entities/sms_entities.dart';
 import 'package:scroll/src/domain/expense/backfill_pipeline.dart';
 import 'package:scroll/src/domain/repositories/expense_repository.dart';
@@ -214,7 +215,10 @@ void main() {
       (tester) async {
     final deps = await createDemoSms();
     final expenseRepo = ExpenseRepositoryImpl(clock: () => anchor);
-    final settingsRepo = SettingsRepositoryImpl(inMemoryOnly: true);
+    final settingsRepo = SettingsRepositoryImpl(
+        inMemoryOnly: true,
+        initialSettings: const AppSettings(aiEngine: AiEngineType.demo),
+      );
     final pipeline = BackfillPipeline(
       smsRepository: deps.smsRepo,
       expenseRepository: expenseRepo,
@@ -387,7 +391,10 @@ void main() {
       (tester) async {
     final deps = await createDemoSms();
     final expenseRepo = ExpenseRepositoryImpl(clock: () => anchor);
-    final settingsRepo = SettingsRepositoryImpl(inMemoryOnly: true);
+    final settingsRepo = SettingsRepositoryImpl(
+        inMemoryOnly: true,
+        initialSettings: const AppSettings(aiEngine: AiEngineType.demo),
+      );
     final pipeline = BackfillPipeline(
       smsRepository: deps.smsRepo,
       expenseRepository: expenseRepo,

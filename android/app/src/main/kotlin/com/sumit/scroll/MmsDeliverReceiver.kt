@@ -21,9 +21,9 @@ class MmsDeliverReceiver : BroadcastReceiver() {
         }
 
         val pduData = intent.getByteArrayExtra("data")
-        val parsed = MmsPduHelper.parseWapPushSummary(pduData)
-        val sender = parsed.from ?: "MMS"
-        val preview = parsed.subject?.takeIf { it.isNotBlank() } ?: "New multimedia message"
+        val notification = MmsPdu.parseNotificationInd(pduData)
+        val sender = notification.from ?: "MMS"
+        val subId = intent.getIntExtra("subscription", -1).takeIf { it >= 0 }
         val pendingResult = goAsync()
 
         Thread {
@@ -37,32 +37,60 @@ class MmsDeliverReceiver : BroadcastReceiver() {
                 } catch (_: Throwable) {
                     0L
                 }
-                SmsNotificationHelper.postIncomingMmsNotification(
-                    context = appContext,
-                    address = sender,
-                    previewText = preview,
-                    threadId = threadId,
+
+                // 1. Save a "waiting to download" row first so the MMS is
+                //    never lost, even if the download below fails.
+                val mmsId = MmsProviderWriter.insertNotificationInd(
+                    appContext,
+                    threadId,
+                    notification,
+                    sender,
+                    subId,
                 )
-                val nowMs = System.currentTimeMillis()
-                SmsBridgeBus.notifySmsReceived(
-                    SmsMessageDto(
-                        id = -nowMs,
-                        threadId = threadId,
-                        address = sender,
-                        contactName = SmsProviderHelper.lookupContactName(appContext, sender),
-                        body = preview,
-                        timestampMs = nowMs,
-                        isIncoming = true,
-                        boxType = Telephony.Mms.MESSAGE_BOX_INBOX.toLong(),
-                        status = SmsStatusDto.RECEIVED,
-                        isRead = false,
-                        subscriptionId = null,
-                        isMms = true,
-                        attachmentUris = emptyList(),
-                        subject = parsed.subject,
-                        errorCode = null,
+
+                // 2. Fetch the real message; MmsDownloadedReceiver saves the
+                //    parts and posts the notification with the content.
+                val location = notification.contentLocation
+                val started = mmsId > 0L && location != null &&
+                    MmsProviderWriter.startDownload(
+                        appContext,
+                        mmsId,
+                        location,
+                        threadId,
+                        sender,
+                        subId,
                     )
-                )
+
+                if (!started) {
+                    val preview = notification.subject?.takeIf { it.isNotBlank() }
+                        ?: "New multimedia message (not downloaded)"
+                    SmsNotificationHelper.postIncomingMmsNotification(
+                        context = appContext,
+                        address = sender,
+                        previewText = preview,
+                        threadId = threadId,
+                    )
+                    val nowMs = System.currentTimeMillis()
+                    SmsBridgeBus.notifySmsReceived(
+                        SmsMessageDto(
+                            id = if (mmsId > 0L) -mmsId else -nowMs,
+                            threadId = threadId,
+                            address = sender,
+                            contactName = SmsProviderHelper.lookupContactName(appContext, sender),
+                            body = preview,
+                            timestampMs = nowMs,
+                            isIncoming = true,
+                            boxType = Telephony.Mms.MESSAGE_BOX_INBOX.toLong(),
+                            status = SmsStatusDto.RECEIVED,
+                            isRead = false,
+                            subscriptionId = subId?.toLong(),
+                            isMms = true,
+                            attachmentUris = emptyList(),
+                            subject = notification.subject,
+                            errorCode = null,
+                        )
+                    )
+                }
             } finally {
                 pendingResult.finish()
             }

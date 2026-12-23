@@ -413,6 +413,108 @@ class ExpenseRepositoryImpl implements ExpenseRepository {
   }
 
   @override
+  Future<Map<int, MoneySmsIndexEntry>> getMoneySmsIndex() async {
+    final db = _db;
+    if (db == null) {
+      return <int, MoneySmsIndexEntry>{
+        for (final r in _memMoneySms.values)
+          r.smsId: MoneySmsIndexEntry(
+            smsId: r.smsId,
+            status: r.status,
+            manuallyIncluded: r.manuallyIncluded,
+            attemptCount: r.attemptCount,
+          ),
+      };
+    }
+    final t = db.moneySmsRecords;
+    final rows = await (db.selectOnly(t)
+          ..addColumns([t.smsId, t.status, t.manuallyIncluded, t.attemptCount]))
+        .get();
+    return <int, MoneySmsIndexEntry>{
+      for (final row in rows)
+        row.read(t.smsId)!: MoneySmsIndexEntry(
+          smsId: row.read(t.smsId)!,
+          status: _parseEnum(
+            MoneySmsStatus.values,
+            row.read(t.status),
+            MoneySmsStatus.pending,
+          ),
+          manuallyIncluded: row.read(t.manuallyIncluded) ?? false,
+          attemptCount: row.read(t.attemptCount) ?? 0,
+        ),
+    };
+  }
+
+  /// AI drop reasons start with `ai_` (e.g. `ai_notTxn`), except this one,
+  /// which means AI was off and the sender filter never ran.
+  static const String _aiDisabledDropReason = 'ai_extraction_disabled';
+
+  static bool isCloudSyncCandidate(MoneySmsRecord r) {
+    if (r.cloudSyncedAt != null) return false;
+    switch (r.status) {
+      case MoneySmsStatus.extracted:
+      case MoneySmsStatus.failed:
+        return true;
+      case MoneySmsStatus.filteredOut:
+        final reason = r.dropReason ?? '';
+        return reason.startsWith('ai_') && reason != _aiDisabledDropReason;
+      case MoneySmsStatus.pending:
+        return false;
+    }
+  }
+
+  @override
+  Future<List<MoneySmsRecord>> getUnsyncedMoneySms({int limit = 100}) async {
+    final db = _db;
+    if (db == null) {
+      final list = _memMoneySms.values.where(isCloudSyncCandidate).toList()
+        ..sort((a, b) => a.smsTime.compareTo(b.smsTime));
+      return list.take(limit).toList(growable: false);
+    }
+    final t = db.moneySmsRecords;
+    final rows = await (db.select(t)
+          ..where(
+            (m) =>
+                m.cloudSyncedAtMs.isNull() &
+                (m.status.isIn(<String>[
+                      MoneySmsStatus.extracted.name,
+                      MoneySmsStatus.failed.name,
+                    ]) |
+                    (m.status.equals(MoneySmsStatus.filteredOut.name) &
+                        m.dropReason.like('ai_%') &
+                        m.dropReason.equals(_aiDisabledDropReason).not())),
+          )
+          ..orderBy([(m) => OrderingTerm.asc(m.smsTimeMs)])
+          ..limit(limit))
+        .get();
+    // Re-check in Dart: SQL LIKE treats '_' as a wildcard.
+    return rows
+        .map(_moneySmsFromRow)
+        .where(isCloudSyncCandidate)
+        .toList(growable: false);
+  }
+
+  @override
+  Future<void> markMoneySmsSynced(List<int> smsIds, DateTime syncedAt) async {
+    if (smsIds.isEmpty) return;
+    final db = _db;
+    if (db == null) {
+      for (final id in smsIds) {
+        final r = _memMoneySms[id];
+        if (r != null) _memMoneySms[id] = r.copyWith(cloudSyncedAt: syncedAt);
+      }
+      _notifyMemMoneySms();
+      return;
+    }
+    await (db.update(db.moneySmsRecords)..where((m) => m.smsId.isIn(smsIds)))
+        .write(
+      MoneySmsRecordsCompanion(
+        cloudSyncedAtMs: Value(syncedAt.millisecondsSinceEpoch),
+      ),
+    );
+  }
+
+  @override
   Future<MoneySmsRecord?> getMoneySmsById(int smsId) async {
     final db = _db;
     if (db == null) return _memMoneySms[smsId];
@@ -433,12 +535,16 @@ class ExpenseRepositoryImpl implements ExpenseRepository {
     final db = _db;
     if (db == null) {
       for (final r in records) {
-        _memMoneySms[r.smsId] = r;
+        final prevSync = _memMoneySms[r.smsId]?.cloudSyncedAt;
+        _memMoneySms[r.smsId] = r.cloudSyncedAt == null && prevSync != null
+            ? r.copyWith(cloudSyncedAt: prevSync)
+            : r;
       }
       _notifyMemMoneySms();
       return;
     }
 
+    // cloudSyncedAtMs is left out on purpose so a re-save never clears it.
     await db.batch((Batch b) {
       b.insertAllOnConflictUpdate(
         db.moneySmsRecords,
@@ -455,6 +561,7 @@ class ExpenseRepositoryImpl implements ExpenseRepository {
               manuallyIncluded: Value(r.manuallyIncluded),
               errorMessage: Value(r.errorMessage),
               extractedTransactionId: Value(r.extractedTransactionId),
+              attemptCount: Value(r.attemptCount),
               createdAtMs: r.createdAt.millisecondsSinceEpoch,
               updatedAtMs: r.updatedAt.millisecondsSinceEpoch,
             ),
@@ -707,6 +814,10 @@ class ExpenseRepositoryImpl implements ExpenseRepository {
             completedAtMs: Value(progress.completedAt?.millisecondsSinceEpoch),
             currentBatchInfo: Value(progress.currentBatchInfo),
             lastError: Value(progress.lastError),
+            scanWatermarkMs:
+                Value(progress.scanWatermark?.millisecondsSinceEpoch),
+            scanFloorMs: Value(progress.scanFloor?.millisecondsSinceEpoch),
+            pausedUntilMs: Value(progress.pausedUntil?.millisecondsSinceEpoch),
           ),
         );
   }
@@ -814,6 +925,10 @@ class ExpenseRepositoryImpl implements ExpenseRepository {
       manuallyIncluded: row.manuallyIncluded,
       errorMessage: row.errorMessage,
       extractedTransactionId: row.extractedTransactionId,
+      attemptCount: row.attemptCount,
+      cloudSyncedAt: row.cloudSyncedAtMs == null
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch(row.cloudSyncedAtMs!),
       createdAt: DateTime.fromMillisecondsSinceEpoch(row.createdAtMs),
       updatedAt: DateTime.fromMillisecondsSinceEpoch(row.updatedAtMs),
     );
@@ -881,6 +996,15 @@ class ExpenseRepositoryImpl implements ExpenseRepository {
           : null,
       currentBatchInfo: row.currentBatchInfo,
       lastError: row.lastError,
+      scanWatermark: row.scanWatermarkMs != null
+          ? DateTime.fromMillisecondsSinceEpoch(row.scanWatermarkMs!)
+          : null,
+      scanFloor: row.scanFloorMs != null
+          ? DateTime.fromMillisecondsSinceEpoch(row.scanFloorMs!)
+          : null,
+      pausedUntil: row.pausedUntilMs != null
+          ? DateTime.fromMillisecondsSinceEpoch(row.pausedUntilMs!)
+          : null,
     );
   }
 

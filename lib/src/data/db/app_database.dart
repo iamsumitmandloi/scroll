@@ -102,6 +102,8 @@ class MoneySmsRecords extends Table {
       boolean().withDefault(const Constant(false))();
   TextColumn get errorMessage => text().nullable()();
   TextColumn get extractedTransactionId => text().nullable()();
+  IntColumn get attemptCount => integer().withDefault(const Constant(0))();
+  IntColumn get cloudSyncedAtMs => integer().nullable()();
   IntColumn get createdAtMs => integer()();
   IntColumn get updatedAtMs => integer()();
 
@@ -240,6 +242,9 @@ class BackfillStates extends Table {
   IntColumn get completedAtMs => integer().nullable()();
   TextColumn get currentBatchInfo => text().nullable()();
   TextColumn get lastError => text().nullable()();
+  IntColumn get scanWatermarkMs => integer().nullable()();
+  IntColumn get scanFloorMs => integer().nullable()();
+  IntColumn get pausedUntilMs => integer().nullable()();
 
   @override
   Set<Column> get primaryKey => {id};
@@ -296,7 +301,7 @@ class AppDatabase extends _$AppDatabase {
   }
 
   @override
-  int get schemaVersion => 2;
+  int get schemaVersion => 3;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -308,6 +313,16 @@ class AppDatabase extends _$AppDatabase {
         onUpgrade: (Migrator m, int from, int to) async {
           if (from < 2) {
             await m.createTable(scheduledMessages);
+          }
+          if (from < 3) {
+            await m.addColumn(moneySmsRecords, moneySmsRecords.attemptCount);
+            await m.addColumn(
+              moneySmsRecords,
+              moneySmsRecords.cloudSyncedAtMs,
+            );
+            await m.addColumn(backfillStates, backfillStates.scanWatermarkMs);
+            await m.addColumn(backfillStates, backfillStates.scanFloorMs);
+            await m.addColumn(backfillStates, backfillStates.pausedUntilMs);
           }
         },
         beforeOpen: (OpeningDetails details) async {

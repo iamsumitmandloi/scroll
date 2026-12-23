@@ -11,6 +11,7 @@ class _InMemorySmsRepo implements SmsRepository {
   _InMemorySmsRepo(this.messages);
 
   final List<SmsMessage> messages;
+  final List<DateTime?> sinceSeen = <DateTime?>[];
 
   @override
   Future<List<SmsMessage>> queryMessagesForBackfill({
@@ -18,6 +19,7 @@ class _InMemorySmsRepo implements SmsRepository {
     int page = 0,
     int pageSize = 100,
   }) async {
+    if (page == 0) sinceSeen.add(since);
     final filtered = messages
         .where((m) => m.isIncoming && (since == null || !m.timestamp.isBefore(since)))
         .toList()
@@ -165,6 +167,18 @@ class _InMemoryExpenseRepo implements ExpenseRepository {
   Future<BackfillProgress> getBackfillProgress() async => progress;
 
   @override
+  Future<Map<int, MoneySmsIndexEntry>> getMoneySmsIndex() async =>
+      <int, MoneySmsIndexEntry>{
+        for (final r in moneySms.values)
+          r.smsId: MoneySmsIndexEntry(
+            smsId: r.smsId,
+            status: r.status,
+            manuallyIncluded: r.manuallyIncluded,
+            attemptCount: r.attemptCount,
+          ),
+      };
+
+  @override
   Future<void> saveBackfillProgress(BackfillProgress p) async {
     progress = p;
   }
@@ -218,6 +232,46 @@ class _CountingExtractionEngine implements ExtractionEngine {
     return _inner.extractSingle(sms, settings: settings);
   }
 }
+
+/// Engine whose behaviour per call is scripted by [onBatch].
+class _ScriptedEngine implements ExtractionEngine {
+  _ScriptedEngine(this.onBatch);
+  final Future<List<ExtractionResult>> Function(List<SmsMessage> batch, int call)
+      onBatch;
+  final List<int> batchSizes = <int>[];
+  int calls = 0;
+
+  @override
+  AiEngineType get engineType => AiEngineType.cloudflareWorkersAi;
+
+  @override
+  Future<List<ExtractionResult>> extractBatch(
+    List<SmsMessage> batch, {
+    AppSettings? settings,
+  }) {
+    calls++;
+    batchSizes.add(batch.length);
+    return onBatch(batch, calls);
+  }
+
+  @override
+  Future<ExtractionResult> extractSingle(
+    SmsMessage sms, {
+    AppSettings? settings,
+  }) async =>
+      (await extractBatch(<SmsMessage>[sms], settings: settings)).single;
+}
+
+List<SmsMessage> _upiBatch(int count, DateTime base, {int startId = 1}) =>
+    <SmsMessage>[
+      for (var i = startId; i < startId + count; i++)
+        _msg(
+          i,
+          'AD-HDFCBK',
+          'Rs.${100 + i}.00 debited from A/C XX1234 to VPA swiggy@icici (UPI Ref No 4356${i.toString().padLeft(8, '0')}).',
+          base.add(Duration(minutes: i)),
+        ),
+    ];
 
 SmsMessage _msg(
   int id,
@@ -467,7 +521,7 @@ void main() {
     test('pauses cleanly mid-backfill and resumes remaining batches without duplicates',
         () async {
       final base = DateTime.utc(2026, 12, 22, 10, 0);
-      // 15 candidate money SMS so batchSize=10 splits into 2 batches (10 + 5).
+      // 15 candidate money SMS, batchSize=5 -> 3 batches (max allowed is 8).
       final messages = <SmsMessage>[
         for (var i = 1; i <= 15; i++)
           _msg(
@@ -483,7 +537,7 @@ void main() {
       final settingsRepo = _InMemorySettingsRepo(
         const AppSettings(
           aiEngine: AiEngineType.demo,
-          backfillBatchSize: 10,
+          backfillBatchSize: 5,
         ),
       );
       final countingEngine =
@@ -499,22 +553,22 @@ void main() {
       // Cancel right after the first batch completes.
       final pausedProgress = await pipeline.runBackfill(
         onProgress: (p) {
-          if (p.extractedCount >= 10) {
+          if (p.extractedCount >= 5) {
             pipeline.cancel();
           }
         },
       );
 
       expect(pausedProgress.isCompleted, isFalse);
-      expect(pausedProgress.extractedCount, 10);
-      expect(expenseRepo.transactions.length, 10);
+      expect(pausedProgress.extractedCount, 5);
+      expect(expenseRepo.transactions.length, 5);
 
-      // Resume: should extract only the remaining 5 SMS.
+      // Resume: should extract only the remaining 10 SMS.
       final resumedProgress = await pipeline.runBackfill();
       expect(resumedProgress.isCompleted, isTrue);
       expect(resumedProgress.extractedCount, 15);
       expect(expenseRepo.transactions.length, 15);
-      expect(countingEngine.batchSizes, <int>[10, 5]);
+      expect(countingEngine.batchSizes, <int>[5, 5, 5]);
     });
 
     test('processLiveSms uses batch size 1 and addMissedSms overrides personal filter',
@@ -584,7 +638,10 @@ void main() {
       final smsRepo = _InMemorySmsRepo(<SmsMessage>[recentSms, oldSms]);
       final expenseRepo = _InMemoryExpenseRepo();
       final settingsRepo = _InMemorySettingsRepo(
-        const AppSettings(backfillDepth: BackfillDepth.last12Months),
+        const AppSettings(
+          aiEngine: AiEngineType.demo,
+          backfillDepth: BackfillDepth.last12Months,
+        ),
       );
 
       final pipeline = BackfillPipeline(
@@ -620,7 +677,9 @@ void main() {
 
       final smsRepo = _InMemorySmsRepo(<SmsMessage>[hdfcSms, phonePeSms]);
       final expenseRepo = _InMemoryExpenseRepo();
-      final settingsRepo = _InMemorySettingsRepo(const AppSettings());
+      final settingsRepo = _InMemorySettingsRepo(
+        const AppSettings(aiEngine: AiEngineType.demo),
+      );
 
       final pipeline = BackfillPipeline(
         smsRepository: smsRepo,
@@ -670,7 +729,9 @@ void main() {
       final base = DateTime.utc(2026, 12, 22, 10, 0);
       final smsRepo = _InMemorySmsRepo(const <SmsMessage>[]);
       final expenseRepo = _InMemoryExpenseRepo();
-      final settingsRepo = _InMemorySettingsRepo(const AppSettings());
+      final settingsRepo = _InMemorySettingsRepo(
+        const AppSettings(aiEngine: AiEngineType.demo),
+      );
 
       final pipeline = BackfillPipeline(
         smsRepository: smsRepo,
@@ -726,7 +787,9 @@ void main() {
 
       final smsRepo = _InMemorySmsRepo(messages);
       final expenseRepo = _InMemoryExpenseRepo();
-      final settingsRepo = _InMemorySettingsRepo(const AppSettings());
+      final settingsRepo = _InMemorySettingsRepo(
+        const AppSettings(aiEngine: AiEngineType.demo),
+      );
       final countingEngine =
           _CountingExtractionEngine(const CannedExtractionEngine());
 
@@ -756,6 +819,199 @@ void main() {
       expect(rescan.extractedCount, 1);
       expect(rescan.filteredOutCount, 1);
       expect(countingEngine.totalCalls, 1);
+    });
+  });
+
+  group('Backfill fixes: resume, quota, truncation, default engine', () {
+    const canned = CannedExtractionEngine();
+    const demoSettings = AppSettings(
+      aiEngine: AiEngineType.cloudflareWorkersAi,
+      backfillBatchSize: 5,
+    );
+
+    test('quota stop keeps the batch queued, pauses until reset, then resumes',
+        () async {
+      final base = DateTime.utc(2026, 12, 22, 10);
+      final smsRepo = _InMemorySmsRepo(_upiBatch(10, base));
+      final expenseRepo = _InMemoryExpenseRepo();
+      final reset = DateTime.now().toUtc().add(const Duration(hours: 3));
+      var quotaHit = true;
+      final engine = _ScriptedEngine((batch, call) async {
+        if (call == 2 && quotaHit) {
+          throw ExtractionRetryLaterException(
+            'limit',
+            reason: RetryLaterReason.quota,
+            retryAfter: reset,
+          );
+        }
+        return canned.extractBatch(batch);
+      });
+      final pipeline = BackfillPipeline(
+        smsRepository: smsRepo,
+        expenseRepository: expenseRepo,
+        settingsRepository: _InMemorySettingsRepo(demoSettings),
+        engineResolver: (_) => engine,
+      );
+
+      final stopped = await pipeline.runBackfill();
+      expect(stopped.isCompleted, isFalse);
+      expect(stopped.pausedUntil, reset);
+      expect(stopped.currentBatchInfo, contains('daily AI limit'));
+      expect(expenseRepo.transactions.length, 5);
+      // Second batch was NOT marked failed: no record at all, so it's queued.
+      expect(
+        expenseRepo.moneySms.values.where((r) => r.status == MoneySmsStatus.failed),
+        isEmpty,
+      );
+      expect(expenseRepo.moneySms.length, 5);
+
+      // Launching again before the reset makes zero AI calls.
+      final callsBefore = engine.calls;
+      await pipeline.runBackfill();
+      expect(engine.calls, callsBefore);
+
+      // After the reset it picks up only the remaining 5.
+      quotaHit = false;
+      expenseRepo.progress = expenseRepo.progress.copyWith(
+        pausedUntil: DateTime.now().toUtc().subtract(const Duration(minutes: 1)),
+      );
+      final done = await pipeline.runBackfill();
+      expect(done.isCompleted, isTrue);
+      expect(done.pausedUntil, isNull);
+      expect(expenseRepo.transactions.length, 10);
+      expect(engine.batchSizes.last, 5);
+    });
+
+    test('truncated JSON splits the batch instead of failing all of it',
+        () async {
+      final base = DateTime.utc(2026, 12, 22, 10);
+      final smsRepo = _InMemorySmsRepo(_upiBatch(8, base));
+      final expenseRepo = _InMemoryExpenseRepo();
+      final engine = _ScriptedEngine((batch, call) async {
+        if (batch.length > 2) {
+          throw const ExtractionTruncatedException('cut off');
+        }
+        return canned.extractBatch(batch);
+      });
+      final pipeline = BackfillPipeline(
+        smsRepository: smsRepo,
+        expenseRepository: expenseRepo,
+        settingsRepository: _InMemorySettingsRepo(
+          demoSettings.copyWith(backfillBatchSize: 8),
+        ),
+        engineResolver: (_) => engine,
+      );
+
+      final progress = await pipeline.runBackfill();
+      expect(progress.isCompleted, isTrue);
+      expect(progress.failedCount, 0);
+      expect(expenseRepo.transactions.length, 8);
+      // 8 -> 4+4 -> 2+2+2+2
+      expect(engine.batchSizes, <int>[8, 4, 2, 2, 4, 2, 2]);
+    });
+
+    test('failed SMS retry at most 3 times, then are left alone', () async {
+      final base = DateTime.utc(2026, 12, 22, 10);
+      final smsRepo = _InMemorySmsRepo(_upiBatch(2, base));
+      final expenseRepo = _InMemoryExpenseRepo();
+      final engine = _ScriptedEngine((batch, call) async {
+        throw const ExtractionException('model said nonsense');
+      });
+      final pipeline = BackfillPipeline(
+        smsRepository: smsRepo,
+        expenseRepository: expenseRepo,
+        settingsRepository: _InMemorySettingsRepo(demoSettings),
+        engineResolver: (_) => engine,
+      );
+
+      for (var i = 0; i < 5; i++) {
+        await pipeline.runBackfill();
+      }
+      expect(engine.calls, BackfillPipeline.maxExtractionAttempts);
+      expect(
+        expenseRepo.moneySms.values.map((r) => r.attemptCount).toSet(),
+        <int>{BackfillPipeline.maxExtractionAttempts},
+      );
+    });
+
+    test('later runs scan only from the watermark and never resend old SMS',
+        () async {
+      final base = DateTime.utc(2026, 12, 1, 10);
+      final smsRepo = _InMemorySmsRepo(_upiBatch(12, base));
+      final expenseRepo = _InMemoryExpenseRepo();
+      final engine = _ScriptedEngine((b, _) => canned.extractBatch(b));
+      final pipeline = BackfillPipeline(
+        smsRepository: smsRepo,
+        expenseRepository: expenseRepo,
+        settingsRepository: _InMemorySettingsRepo(demoSettings),
+        engineResolver: (_) => engine,
+      );
+
+      final first = await pipeline.runBackfill();
+      expect(first.isCompleted, isTrue);
+      expect(smsRepo.sinceSeen.single, isNull); // full scan
+      final newest = base.add(const Duration(minutes: 12));
+      expect(first.scanWatermark, newest);
+      final callsAfterFirst = engine.calls;
+
+      // A new SMS arrives later.
+      smsRepo.messages.addAll(
+        _upiBatch(1, base.add(const Duration(days: 3)), startId: 50),
+      );
+      final second = await pipeline.runBackfill();
+      expect(second.isCompleted, isTrue);
+      expect(
+        smsRepo.sinceSeen.last,
+        newest.subtract(BackfillPipeline.watermarkOverlap),
+      );
+      expect(engine.calls, callsAfterFirst + 1);
+      expect(engine.batchSizes.last, 1);
+      expect(expenseRepo.transactions.length, 13);
+      // Counters restart per completed run instead of growing forever.
+      expect(second.totalCandidateSms, 1);
+    });
+
+    test('AI engine without Cloudflare creds waits instead of using regex',
+        () async {
+      final base = DateTime.utc(2026, 12, 22, 10);
+      final smsRepo = _InMemorySmsRepo(_upiBatch(3, base));
+      final expenseRepo = _InMemoryExpenseRepo();
+      final pipeline = BackfillPipeline(
+        smsRepository: smsRepo,
+        expenseRepository: expenseRepo,
+        settingsRepository: _InMemorySettingsRepo(const AppSettings()),
+      );
+
+      final progress = await pipeline.runBackfill();
+      expect(progress.isCompleted, isFalse);
+      expect(progress.currentBatchInfo, contains('Cloudflare'));
+      expect(expenseRepo.transactions, isEmpty);
+      expect(
+        expenseRepo.moneySms.values.where((r) => r.status == MoneySmsStatus.failed),
+        isEmpty,
+      );
+    });
+
+    test('live SMS during quota is queued as pending, not failed', () async {
+      final base = DateTime.utc(2026, 12, 22, 10);
+      final expenseRepo = _InMemoryExpenseRepo();
+      final engine = _ScriptedEngine((batch, call) async {
+        throw ExtractionRetryLaterException(
+          'limit',
+          reason: RetryLaterReason.quota,
+          retryAfter: DateTime.now().toUtc().add(const Duration(hours: 1)),
+        );
+      });
+      final pipeline = BackfillPipeline(
+        smsRepository: _InMemorySmsRepo(const <SmsMessage>[]),
+        expenseRepository: expenseRepo,
+        settingsRepository: _InMemorySettingsRepo(demoSettings),
+        engineResolver: (_) => engine,
+      );
+      final outcome = await pipeline.processLiveSms(_upiBatch(1, base).single);
+      expect(outcome.smsRecord.status, MoneySmsStatus.pending);
+      expect(outcome.smsRecord.attemptCount, 0);
+      expect(expenseRepo.progress.pausedUntil, isNotNull);
     });
   });
 }

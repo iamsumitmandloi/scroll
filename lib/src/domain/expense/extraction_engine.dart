@@ -21,6 +21,79 @@ class ExtractionException implements Exception {
       : 'ExtractionException($statusCode): $message';
 }
 
+/// Why a backend asked us to stop and come back later.
+enum RetryLaterReason {
+  /// Daily free allocation used up (Cloudflare: 10,000 neurons/day, resets
+  /// 00:00 UTC) or HTTP 429.
+  quota,
+
+  /// Network down / timeouts / 5xx. Try again on the next run.
+  transient,
+
+  /// No engine credentials yet (or the engine isn't built yet).
+  notConfigured,
+}
+
+/// The backend can't take more work right now. Callers must stop the run
+/// and leave the SMS unprocessed (not failed) so they're picked up later.
+/// Never counts as an extraction attempt.
+class ExtractionRetryLaterException extends ExtractionException {
+  const ExtractionRetryLaterException(
+    super.message, {
+    required this.reason,
+    this.retryAfter,
+    super.statusCode,
+  });
+
+  final RetryLaterReason reason;
+
+  /// Earliest time worth trying again (UTC), when known.
+  final DateTime? retryAfter;
+
+  /// Next 00:00 UTC (+5 min slack), when Cloudflare's free neurons reset.
+  static DateTime nextQuotaReset(DateTime nowUtc) {
+    final n = nowUtc.toUtc();
+    return DateTime.utc(n.year, n.month, n.day)
+        .add(const Duration(days: 1, minutes: 5));
+  }
+}
+
+/// The model's JSON was cut off (hit max_tokens). Retrying the same batch
+/// gives the same result, so callers should split the batch.
+class ExtractionTruncatedException extends ExtractionException {
+  const ExtractionTruncatedException(super.message);
+}
+
+/// Engine used when the AI engine is selected but can't run yet (missing
+/// Cloudflare details, or on-device not built). It never falls back to regex:
+/// it tells the pipeline to wait, so SMS stay queued for the real engine.
+class UnconfiguredExtractionEngine implements ExtractionEngine {
+  const UnconfiguredExtractionEngine(this.engineType, this.reason);
+
+  @override
+  final AiEngineType engineType;
+  final String reason;
+
+  Never _throw() => throw ExtractionRetryLaterException(
+        reason,
+        reason: RetryLaterReason.notConfigured,
+      );
+
+  @override
+  Future<ExtractionResult> extractSingle(
+    SmsMessage sms, {
+    AppSettings? settings,
+  }) async =>
+      _throw();
+
+  @override
+  Future<List<ExtractionResult>> extractBatch(
+    List<SmsMessage> batch, {
+    AppSettings? settings,
+  }) async =>
+      _throw();
+}
+
 /// Abstract contract for structured transaction extraction from candidate SMS.
 abstract interface class ExtractionEngine {
   AiEngineType get engineType;
@@ -518,6 +591,7 @@ class CloudflareWorkersAiEngine implements ExtractionEngine {
     this.model = '@cf/meta/llama-3.1-8b-instruct',
     this.maxPastDrift = const Duration(days: 3),
     this.maxFutureDrift = const Duration(hours: 24),
+    this.maxTokens = defaultMaxTokens,
   })  : _httpClient = httpClient ?? http.Client(),
         _piiMasker = piiMasker ?? PiiMasker();
 
@@ -528,6 +602,49 @@ class CloudflareWorkersAiEngine implements ExtractionEngine {
   final String model;
   final Duration maxPastDrift;
   final Duration maxFutureDrift;
+
+  /// Output budget per call. ~17 fields per SMS is ~150-200 tokens, so 4096
+  /// covers a batch of 8 with room to spare.
+  final int maxTokens;
+  static const int defaultMaxTokens = 4096;
+
+  /// Maps a non-2xx Workers AI response to the right exception.
+  /// 429 / "neurons" / daily-allocation errors = quota (wait for 00:00 UTC);
+  /// 5xx and 408 = transient; anything else = a real failure.
+  ///
+  /// Not verified against a live quota error: Cloudflare's docs say the free
+  /// tier is 10,000 neurons/day; the exact error body is matched loosely.
+  static ExtractionException classifyHttpError(
+    int statusCode,
+    String body,
+    DateTime nowUtc,
+  ) {
+    final lower = body.toLowerCase();
+    final looksLikeQuota = statusCode == 429 ||
+        lower.contains('neuron') ||
+        lower.contains('daily free allocation') ||
+        lower.contains('rate limit') ||
+        lower.contains('quota');
+    if (looksLikeQuota) {
+      return ExtractionRetryLaterException(
+        'Cloudflare Workers AI limit reached (HTTP $statusCode)',
+        reason: RetryLaterReason.quota,
+        retryAfter: ExtractionRetryLaterException.nextQuotaReset(nowUtc),
+        statusCode: statusCode,
+      );
+    }
+    if (statusCode >= 500 || statusCode == 408) {
+      return ExtractionRetryLaterException(
+        'Cloudflare Workers AI temporarily unavailable (HTTP $statusCode)',
+        reason: RetryLaterReason.transient,
+        statusCode: statusCode,
+      );
+    }
+    return ExtractionException(
+      'Cloudflare Workers AI returned HTTP $statusCode: $body',
+      statusCode: statusCode,
+    );
+  }
 
   @override
   AiEngineType get engineType => AiEngineType.cloudflareWorkersAi;
@@ -565,8 +682,9 @@ class CloudflareWorkersAiEngine implements ExtractionEngine {
         effectiveAccountId.isEmpty ||
         effectiveApiToken == null ||
         effectiveApiToken.isEmpty) {
-      throw const ExtractionException(
+      throw const ExtractionRetryLaterException(
         'Cloudflare Workers AI credentials are not configured.',
+        reason: RetryLaterReason.notConfigured,
       );
     }
 
@@ -626,7 +744,7 @@ class CloudflareWorkersAiEngine implements ExtractionEngine {
         },
       ],
       'temperature': 0.0,
-      'max_tokens': 2048,
+      'max_tokens': maxTokens,
     });
 
     final http.Response response;
@@ -640,13 +758,17 @@ class CloudflareWorkersAiEngine implements ExtractionEngine {
         body: requestBody,
       );
     } catch (e) {
-      throw ExtractionException('Network request to Cloudflare AI failed: $e');
+      throw ExtractionRetryLaterException(
+        'Network request to Cloudflare AI failed: $e',
+        reason: RetryLaterReason.transient,
+      );
     }
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw ExtractionException(
-        'Cloudflare Workers AI returned HTTP ${response.statusCode}: ${response.body}',
-        statusCode: response.statusCode,
+      throw classifyHttpError(
+        response.statusCode,
+        response.body,
+        DateTime.now().toUtc(),
       );
     }
 
@@ -717,6 +839,13 @@ class CloudflareWorkersAiEngine implements ExtractionEngine {
       try {
         payload = jsonDecode(cleaned);
       } catch (e) {
+        final t = cleaned.trimLeft();
+        if (t.startsWith('{') || t.startsWith('[')) {
+          // Started as JSON but never closed: the model ran out of tokens.
+          throw ExtractionTruncatedException(
+            'AI JSON was cut off (likely max_tokens): $e',
+          );
+        }
         throw ExtractionException('AI model returned non-JSON text: $e');
       }
     }
@@ -801,13 +930,15 @@ class CloudflareWorkersAiEngine implements ExtractionEngine {
       direction = TransactionDirection.transfer;
     }
 
-    final amountPaise = _parseMoneyPaise(
+    // The model returns rupees as a string ("250.50"); code does the x100.
+    // Small models get the paise conversion wrong, so rupees win when present.
+    final amountPaise = _parseRupeesFirst(
+      item['amount_rupees'] ?? item['amount'],
       item['amount_paise'] ?? item['amountPaise'],
-      fallbackRupees: item['amount_rupees'] ?? item['amount'],
     );
-    final balanceAfterPaise = _parseMoneyPaise(
+    final balanceAfterPaise = _parseRupeesFirst(
+      item['balance_after_rupees'],
       item['balance_after_paise'] ?? item['balanceAfterPaise'],
-      fallbackRupees: item['balance_after_rupees'],
     );
 
     final txnTimeRaw = item['txn_time_iso'] ?? item['txn_time'] ?? item['txnTime'];
@@ -885,6 +1016,14 @@ class CloudflareWorkersAiEngine implements ExtractionEngine {
     if (v is num && v == v.roundToDouble()) return v.toInt();
     if (v is String) return int.tryParse(v.trim());
     return null;
+  }
+
+  static int? _parseRupeesFirst(dynamic rupees, dynamic paise) {
+    if (rupees != null) {
+      final parsed = MoneyFormat.parseRupeesToPaise(rupees.toString());
+      if (parsed != null) return parsed;
+    }
+    return _parseMoneyPaise(paise);
   }
 
   static int? _parseMoneyPaise(dynamic paiseValue, {dynamic fallbackRupees}) {
@@ -980,7 +1119,7 @@ Each item MUST contain:
 - "is_transaction": boolean
 - "kind": one of "debit"|"credit"|"refund"|"reversal"|"failed"|"upcoming"|"balance_info"|"not_txn"
 - "direction": one of "debit"|"credit"|"transfer"|"none"
-- "amount_paise": integer paise (e.g. Rs 250.50 -> 25050), or null if not_txn
+- "amount_rupees": the amount exactly as written in the SMS, as a string without commas or currency (e.g. "250.50"), or null if not_txn
 - "currency": "INR"
 - "instrument": one of "upi"|"card"|"netbanking"|"atm"|"wallet"|"unknown"
 - "account_last4": 4-digit string or null
@@ -991,7 +1130,7 @@ Each item MUST contain:
 - "category_hint": one of "food"|"travel"|"bills"|"shopping"|"transfers"|"other"
 - "ref_id": string or null
 - "txn_time_iso": ISO-8601 UTC timestamp string within the SMS date
-- "balance_after_paise": integer paise or null
+- "balance_after_rupees": available balance as a string (e.g. "10234.00") or null
 - "is_credit_card_bill_payment": boolean (true if paying a credit card bill; tag direction="transfer")
 - "confidence": number between 0 and 1
 ''';

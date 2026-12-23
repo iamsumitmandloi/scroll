@@ -72,6 +72,8 @@ class MoneySmsRecord extends Equatable {
     this.manuallyIncluded = false,
     this.errorMessage,
     this.extractedTransactionId,
+    this.attemptCount = 0,
+    this.cloudSyncedAt,
     required this.createdAt,
     required this.updatedAt,
   });
@@ -86,6 +88,14 @@ class MoneySmsRecord extends Equatable {
   final bool manuallyIncluded;
   final String? errorMessage;
   final String? extractedTransactionId;
+
+  /// How many times extraction has been tried and failed for this SMS.
+  /// Retry-later stops (quota, network, missing credentials) never count.
+  final int attemptCount;
+
+  /// When this record was uploaded to the money-SMS cloud sync, if ever.
+  /// Only written by the sync service; normal saves leave it untouched.
+  final DateTime? cloudSyncedAt;
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -103,6 +113,8 @@ class MoneySmsRecord extends Equatable {
     bool clearErrorMessage = false,
     String? extractedTransactionId,
     bool clearExtractedTransactionId = false,
+    int? attemptCount,
+    DateTime? cloudSyncedAt,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) {
@@ -120,6 +132,8 @@ class MoneySmsRecord extends Equatable {
       extractedTransactionId: clearExtractedTransactionId
           ? null
           : (extractedTransactionId ?? this.extractedTransactionId),
+      attemptCount: attemptCount ?? this.attemptCount,
+      cloudSyncedAt: cloudSyncedAt ?? this.cloudSyncedAt,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );
@@ -137,9 +151,31 @@ class MoneySmsRecord extends Equatable {
         manuallyIncluded,
         errorMessage,
         extractedTransactionId,
+        attemptCount,
+        cloudSyncedAt,
         createdAt,
         updatedAt,
       ];
+}
+
+/// Lightweight view of a `money_sms` row (no body) used by backfill to decide
+/// what still needs work without loading every SMS body into memory.
+class MoneySmsIndexEntry extends Equatable {
+  const MoneySmsIndexEntry({
+    required this.smsId,
+    required this.status,
+    this.manuallyIncluded = false,
+    this.attemptCount = 0,
+  });
+
+  final int smsId;
+  final MoneySmsStatus status;
+  final bool manuallyIncluded;
+  final int attemptCount;
+
+  @override
+  List<Object?> get props =>
+      <Object?>[smsId, status, manuallyIncluded, attemptCount];
 }
 
 /// Canonical deduplicated financial transaction stored strictly in integer paise.
@@ -479,6 +515,9 @@ class BackfillProgress extends Equatable {
     this.completedAt,
     this.currentBatchInfo,
     this.lastError,
+    this.scanWatermark,
+    this.scanFloor,
+    this.pausedUntil,
   });
 
   final bool isRunning;
@@ -495,6 +534,19 @@ class BackfillProgress extends Equatable {
   final DateTime? completedAt;
   final String? currentBatchInfo;
   final String? lastError;
+
+  /// Newest SMS timestamp seen by the last *fully completed* scan. Later runs
+  /// only re-scan the inbox from here (minus an overlap), instead of every SMS.
+  final DateTime? scanWatermark;
+
+  /// Oldest bound used by the full scan that set [scanWatermark]
+  /// (`null` = all history). The watermark is only trusted when the current
+  /// run asks for the same or a narrower range.
+  final DateTime? scanFloor;
+
+  /// Set when the AI backend said "come back later" (daily quota). Backfill
+  /// does not call the AI again before this time.
+  final DateTime? pausedUntil;
 
   double get progressFraction {
     if (totalCandidateSms <= 0) return isCompleted ? 1.0 : 0.0;
@@ -518,6 +570,11 @@ class BackfillProgress extends Equatable {
     bool clearCurrentBatchInfo = false,
     String? lastError,
     bool clearLastError = false,
+    DateTime? scanWatermark,
+    DateTime? scanFloor,
+    bool clearScanFloor = false,
+    DateTime? pausedUntil,
+    bool clearPausedUntil = false,
   }) {
     return BackfillProgress(
       isRunning: isRunning ?? this.isRunning,
@@ -536,6 +593,10 @@ class BackfillProgress extends Equatable {
           ? null
           : (currentBatchInfo ?? this.currentBatchInfo),
       lastError: clearLastError ? null : (lastError ?? this.lastError),
+      scanWatermark: scanWatermark ?? this.scanWatermark,
+      scanFloor: clearScanFloor ? null : (scanFloor ?? this.scanFloor),
+      pausedUntil:
+          clearPausedUntil ? null : (pausedUntil ?? this.pausedUntil),
     );
   }
 
@@ -555,6 +616,9 @@ class BackfillProgress extends Equatable {
         completedAt,
         currentBatchInfo,
         lastError,
+        scanWatermark,
+        scanFloor,
+        pausedUntil,
       ];
 }
 
@@ -688,7 +752,7 @@ class ExtractionResult extends Equatable {
 /// Persisted user configuration for SMS, AI extraction, backfill, and UI density.
 class AppSettings extends Equatable {
   const AppSettings({
-    this.aiEngine = AiEngineType.demo,
+    this.aiEngine = AiEngineType.cloudflareWorkersAi,
     this.backfillDepth = BackfillDepth.allHistory,
     this.uiDensity = UiDensity.comfortable,
     this.cloudflareAccountId,
@@ -698,13 +762,22 @@ class AppSettings extends Equatable {
     this.showExpenseNotifications = true,
     this.maskPiiBeforeCloudAi = true,
     this.dedupeWindowMinutes = 10,
-    this.backfillBatchSize = 15,
+    this.backfillBatchSize = defaultBackfillBatchSize,
     this.isDemoMode = false,
     this.hasCompletedOnboarding = false,
     this.defaultSimSubscriptionId,
     this.themeMode = 'system',
     this.useDynamicColor = true,
+    this.cloudSyncEnabled = false,
+    this.cloudSyncUrl,
+    this.cloudSyncToken,
   });
+
+  /// SMS per AI call. Small on purpose: an 8B model writing ~17 fields per
+  /// SMS truncates its JSON when asked for 15-20 at once.
+  static const int defaultBackfillBatchSize = 6;
+  static const int minBackfillBatchSize = 1;
+  static const int maxBackfillBatchSize = 8;
 
   final AiEngineType aiEngine;
   final BackfillDepth backfillDepth;
@@ -722,6 +795,22 @@ class AppSettings extends Equatable {
   final int? defaultSimSubscriptionId;
   final String themeMode;
   final bool useDynamicColor;
+
+  /// Opt-in: upload money SMS (bank/UPI only, never OTPs or personal chats)
+  /// to the user's own sync worker so an agent can review them over MCP.
+  final bool cloudSyncEnabled;
+
+  /// Base URL of the user's sync worker, e.g. `https://scroll-sync.x.workers.dev`.
+  final String? cloudSyncUrl;
+
+  /// Device upload token for the sync worker (sent as a Bearer header).
+  final String? cloudSyncToken;
+
+  bool get hasCloudSyncConfig =>
+      cloudSyncUrl != null &&
+      cloudSyncUrl!.trim().isNotEmpty &&
+      cloudSyncToken != null &&
+      cloudSyncToken!.trim().isNotEmpty;
 
   bool get hasCloudflareCredentials =>
       cloudflareAccountId != null &&
@@ -749,6 +838,11 @@ class AppSettings extends Equatable {
     bool clearDefaultSimSubscriptionId = false,
     String? themeMode,
     bool? useDynamicColor,
+    bool? cloudSyncEnabled,
+    String? cloudSyncUrl,
+    bool clearCloudSyncUrl = false,
+    String? cloudSyncToken,
+    bool clearCloudSyncToken = false,
   }) {
     return AppSettings(
       aiEngine: aiEngine ?? this.aiEngine,
@@ -776,6 +870,12 @@ class AppSettings extends Equatable {
           : (defaultSimSubscriptionId ?? this.defaultSimSubscriptionId),
       themeMode: themeMode ?? this.themeMode,
       useDynamicColor: useDynamicColor ?? this.useDynamicColor,
+      cloudSyncEnabled: cloudSyncEnabled ?? this.cloudSyncEnabled,
+      cloudSyncUrl:
+          clearCloudSyncUrl ? null : (cloudSyncUrl ?? this.cloudSyncUrl),
+      cloudSyncToken: clearCloudSyncToken
+          ? null
+          : (cloudSyncToken ?? this.cloudSyncToken),
     );
   }
 
@@ -797,6 +897,9 @@ class AppSettings extends Equatable {
         defaultSimSubscriptionId,
         themeMode,
         useDynamicColor,
+        cloudSyncEnabled,
+        cloudSyncUrl,
+        cloudSyncToken,
       ];
 }
 

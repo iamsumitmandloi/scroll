@@ -1,0 +1,19 @@
+{
+  "name": "scroll-sync-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --local",
+    "test": "node --test test/*.test.js",
+    "bundle": "wrangler deploy --dry-run --outdir dist",
+    "migrate:local": "wrangler d1 migrations apply scroll-sync --local",
+    "migrate:remote": "wrangler d1 migrations apply scroll-sync --remote",
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "@cloudflare/workers-oauth-provider": "^1.5.0"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

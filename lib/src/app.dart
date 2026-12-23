@@ -11,6 +11,7 @@ import 'bloc/settings_cubit.dart';
 import 'bloc/threads_bloc.dart';
 import 'domain/entities/sms_entities.dart';
 import 'domain/expense/backfill_pipeline.dart';
+import 'domain/expense/money_sms_cloud_sync.dart';
 import 'domain/repositories/expense_repository.dart';
 import 'domain/repositories/settings_repository.dart';
 import 'domain/repositories/sms_repository.dart';
@@ -26,6 +27,7 @@ class ScrollApp extends StatefulWidget {
     required this.expenseRepository,
     required this.settingsRepository,
     this.backfillPipeline,
+    this.cloudSync,
     this.appRoleCubit,
     this.runInitialBackfill = true,
   });
@@ -34,6 +36,9 @@ class ScrollApp extends StatefulWidget {
   final ExpenseRepository expenseRepository;
   final SettingsRepository settingsRepository;
   final BackfillPipeline? backfillPipeline;
+
+  /// Opt-in money-SMS upload; runs after live extraction and backfill.
+  final MoneySmsCloudSync? cloudSync;
   final AppRoleCubit? appRoleCubit;
   final bool runInitialBackfill;
 
@@ -71,12 +76,16 @@ class _ScrollAppState extends State<ScrollApp> {
 
     _threadsBloc = ThreadsBloc(widget.smsRepository)..add(const ThreadsStarted());
     _organizeCubit = OrganizeCubit(widget.smsRepository)..startWatching();
-    _settingsCubit = SettingsCubit(widget.settingsRepository);
+    _settingsCubit = SettingsCubit(
+      widget.settingsRepository,
+      onCloudSyncNow: widget.cloudSync?.syncNow,
+    );
     _expenseBloc = ExpenseBloc(
       expenseRepository: widget.expenseRepository,
       smsRepository: widget.smsRepository,
       onRunBackfill: () async {
         await _pipeline.runBackfill();
+        _syncInBackground();
       },
       onExtractStandaloneForSplit: (
         sms, {
@@ -102,12 +111,21 @@ class _ScrollAppState extends State<ScrollApp> {
     if (!mounted) return;
 
     _incomingSmsSub = widget.smsRepository.watchIncomingSms().listen((sms) {
-      unawaited(_pipeline.processLiveSms(sms));
+      unawaited(_pipeline.processLiveSms(sms).then((_) => _syncInBackground()));
     });
 
     if (widget.runInitialBackfill) {
-      unawaited(_pipeline.runBackfill());
+      unawaited(_pipeline.runBackfill().then((_) => _syncInBackground()));
+    } else {
+      _syncInBackground();
     }
+  }
+
+  /// Fire-and-forget upload. No-op unless the user turned sync on.
+  void _syncInBackground() {
+    final sync = widget.cloudSync;
+    if (sync == null) return;
+    unawaited(sync.syncNow());
   }
 
   @override

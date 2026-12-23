@@ -15,8 +15,16 @@ class SettingsRepositoryImpl implements SettingsRepository {
     AppSettings? initialSettings,
   })  : _inMemoryOnly = inMemoryOnly ?? kIsWeb,
         _preferences = preferences,
-        _memorySettings =
-            initialSettings ?? const AppSettings(isDemoMode: kIsWeb);
+        _memorySettings = initialSettings ??
+            const AppSettings(
+              isDemoMode: kIsWeb,
+              // The web/desktop demo has no Cloudflare creds and must not call
+              // any cloud AI, so it keeps the canned engine. Android defaults
+              // to the AI engine (see AppSettings).
+              aiEngine: kIsWeb
+                  ? AiEngineType.demo
+                  : AiEngineType.cloudflareWorkersAi,
+            );
 
   static const String _prefix = 'scroll_settings_';
   static const String _kAiEngine = '${_prefix}ai_engine';
@@ -35,6 +43,9 @@ class SettingsRepositoryImpl implements SettingsRepository {
   static const String _kDefaultSimId = '${_prefix}default_sim_sub_id';
   static const String _kThemeMode = '${_prefix}theme_mode';
   static const String _kUseDynamicColor = '${_prefix}use_dynamic_color';
+  static const String _kCloudSyncEnabled = '${_prefix}cloud_sync_enabled';
+  static const String _kCloudSyncUrl = '${_prefix}cloud_sync_url';
+  static const String _kCloudSyncToken = '${_prefix}cloud_sync_token';
 
   final bool _inMemoryOnly;
   SharedPreferences? _preferences;
@@ -61,7 +72,11 @@ class SettingsRepositoryImpl implements SettingsRepository {
     final densityRaw = prefs.getString(_kUiDensity);
 
     final loaded = AppSettings(
-      aiEngine: _parseEnum(AiEngineType.values, aiRaw, AiEngineType.demo),
+      aiEngine: _parseEnum(
+        AiEngineType.values,
+        aiRaw,
+        AiEngineType.cloudflareWorkersAi,
+      ),
       backfillDepth: _parseEnum(
         BackfillDepth.values,
         depthRaw,
@@ -80,12 +95,21 @@ class SettingsRepositoryImpl implements SettingsRepository {
       showExpenseNotifications: prefs.getBool(_kShowNotifs) ?? true,
       maskPiiBeforeCloudAi: prefs.getBool(_kMaskPii) ?? true,
       dedupeWindowMinutes: prefs.getInt(_kDedupeWindow) ?? 10,
-      backfillBatchSize: prefs.getInt(_kBackfillBatchSize) ?? 15,
+      // Older builds stored 10-20, which truncates the model's JSON. Clamp.
+      backfillBatchSize: (prefs.getInt(_kBackfillBatchSize) ??
+              AppSettings.defaultBackfillBatchSize)
+          .clamp(
+        AppSettings.minBackfillBatchSize,
+        AppSettings.maxBackfillBatchSize,
+      ),
       isDemoMode: prefs.getBool(_kDemoMode) ?? false,
       hasCompletedOnboarding: prefs.getBool(_kOnboardingDone) ?? false,
       defaultSimSubscriptionId: prefs.getInt(_kDefaultSimId),
       themeMode: prefs.getString(_kThemeMode) ?? 'system',
       useDynamicColor: prefs.getBool(_kUseDynamicColor) ?? true,
+      cloudSyncEnabled: prefs.getBool(_kCloudSyncEnabled) ?? false,
+      cloudSyncUrl: prefs.getString(_kCloudSyncUrl),
+      cloudSyncToken: prefs.getString(_kCloudSyncToken),
     );
     _memorySettings = loaded;
     return loaded;
@@ -134,6 +158,17 @@ class SettingsRepositoryImpl implements SettingsRepository {
         }
         await prefs.setString(_kThemeMode, settings.themeMode);
         await prefs.setBool(_kUseDynamicColor, settings.useDynamicColor);
+        await prefs.setBool(_kCloudSyncEnabled, settings.cloudSyncEnabled);
+        if (settings.cloudSyncUrl != null) {
+          await prefs.setString(_kCloudSyncUrl, settings.cloudSyncUrl!);
+        } else {
+          await prefs.remove(_kCloudSyncUrl);
+        }
+        if (settings.cloudSyncToken != null) {
+          await prefs.setString(_kCloudSyncToken, settings.cloudSyncToken!);
+        } else {
+          await prefs.remove(_kCloudSyncToken);
+        }
       }
     }
     if (!_controller.isClosed) {

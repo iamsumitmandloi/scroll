@@ -1892,6 +1892,20 @@ class $MoneySmsRecordsTable extends MoneySmsRecords
   late final GeneratedColumn<String> extractedTransactionId =
       GeneratedColumn<String>('extracted_transaction_id', aliasedName, true,
           type: DriftSqlType.string, requiredDuringInsert: false);
+  static const VerificationMeta _attemptCountMeta =
+      const VerificationMeta('attemptCount');
+  @override
+  late final GeneratedColumn<int> attemptCount = GeneratedColumn<int>(
+      'attempt_count', aliasedName, false,
+      type: DriftSqlType.int,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(0));
+  static const VerificationMeta _cloudSyncedAtMsMeta =
+      const VerificationMeta('cloudSyncedAtMs');
+  @override
+  late final GeneratedColumn<int> cloudSyncedAtMs = GeneratedColumn<int>(
+      'cloud_synced_at_ms', aliasedName, true,
+      type: DriftSqlType.int, requiredDuringInsert: false);
   static const VerificationMeta _createdAtMsMeta =
       const VerificationMeta('createdAtMs');
   @override
@@ -1916,6 +1930,8 @@ class $MoneySmsRecordsTable extends MoneySmsRecords
         manuallyIncluded,
         errorMessage,
         extractedTransactionId,
+        attemptCount,
+        cloudSyncedAtMs,
         createdAtMs,
         updatedAtMs
       ];
@@ -1989,6 +2005,18 @@ class $MoneySmsRecordsTable extends MoneySmsRecords
           extractedTransactionId.isAcceptableOrUnknown(
               data['extracted_transaction_id']!, _extractedTransactionIdMeta));
     }
+    if (data.containsKey('attempt_count')) {
+      context.handle(
+          _attemptCountMeta,
+          attemptCount.isAcceptableOrUnknown(
+              data['attempt_count']!, _attemptCountMeta));
+    }
+    if (data.containsKey('cloud_synced_at_ms')) {
+      context.handle(
+          _cloudSyncedAtMsMeta,
+          cloudSyncedAtMs.isAcceptableOrUnknown(
+              data['cloud_synced_at_ms']!, _cloudSyncedAtMsMeta));
+    }
     if (data.containsKey('created_at_ms')) {
       context.handle(
           _createdAtMsMeta,
@@ -2035,6 +2063,10 @@ class $MoneySmsRecordsTable extends MoneySmsRecords
       extractedTransactionId: attachedDatabase.typeMapping.read(
           DriftSqlType.string,
           data['${effectivePrefix}extracted_transaction_id']),
+      attemptCount: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}attempt_count'])!,
+      cloudSyncedAtMs: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}cloud_synced_at_ms']),
       createdAtMs: attachedDatabase.typeMapping
           .read(DriftSqlType.int, data['${effectivePrefix}created_at_ms'])!,
       updatedAtMs: attachedDatabase.typeMapping
@@ -2059,6 +2091,8 @@ class MoneySmsRow extends DataClass implements Insertable<MoneySmsRow> {
   final bool manuallyIncluded;
   final String? errorMessage;
   final String? extractedTransactionId;
+  final int attemptCount;
+  final int? cloudSyncedAtMs;
   final int createdAtMs;
   final int updatedAtMs;
   const MoneySmsRow(
@@ -2072,6 +2106,8 @@ class MoneySmsRow extends DataClass implements Insertable<MoneySmsRow> {
       required this.manuallyIncluded,
       this.errorMessage,
       this.extractedTransactionId,
+      required this.attemptCount,
+      this.cloudSyncedAtMs,
       required this.createdAtMs,
       required this.updatedAtMs});
   @override
@@ -2093,6 +2129,10 @@ class MoneySmsRow extends DataClass implements Insertable<MoneySmsRow> {
     if (!nullToAbsent || extractedTransactionId != null) {
       map['extracted_transaction_id'] =
           Variable<String>(extractedTransactionId);
+    }
+    map['attempt_count'] = Variable<int>(attemptCount);
+    if (!nullToAbsent || cloudSyncedAtMs != null) {
+      map['cloud_synced_at_ms'] = Variable<int>(cloudSyncedAtMs);
     }
     map['created_at_ms'] = Variable<int>(createdAtMs);
     map['updated_at_ms'] = Variable<int>(updatedAtMs);
@@ -2117,6 +2157,10 @@ class MoneySmsRow extends DataClass implements Insertable<MoneySmsRow> {
       extractedTransactionId: extractedTransactionId == null && nullToAbsent
           ? const Value.absent()
           : Value(extractedTransactionId),
+      attemptCount: Value(attemptCount),
+      cloudSyncedAtMs: cloudSyncedAtMs == null && nullToAbsent
+          ? const Value.absent()
+          : Value(cloudSyncedAtMs),
       createdAtMs: Value(createdAtMs),
       updatedAtMs: Value(updatedAtMs),
     );
@@ -2137,6 +2181,8 @@ class MoneySmsRow extends DataClass implements Insertable<MoneySmsRow> {
       errorMessage: serializer.fromJson<String?>(json['errorMessage']),
       extractedTransactionId:
           serializer.fromJson<String?>(json['extractedTransactionId']),
+      attemptCount: serializer.fromJson<int>(json['attemptCount']),
+      cloudSyncedAtMs: serializer.fromJson<int?>(json['cloudSyncedAtMs']),
       createdAtMs: serializer.fromJson<int>(json['createdAtMs']),
       updatedAtMs: serializer.fromJson<int>(json['updatedAtMs']),
     );
@@ -2156,6 +2202,8 @@ class MoneySmsRow extends DataClass implements Insertable<MoneySmsRow> {
       'errorMessage': serializer.toJson<String?>(errorMessage),
       'extractedTransactionId':
           serializer.toJson<String?>(extractedTransactionId),
+      'attemptCount': serializer.toJson<int>(attemptCount),
+      'cloudSyncedAtMs': serializer.toJson<int?>(cloudSyncedAtMs),
       'createdAtMs': serializer.toJson<int>(createdAtMs),
       'updatedAtMs': serializer.toJson<int>(updatedAtMs),
     };
@@ -2172,6 +2220,8 @@ class MoneySmsRow extends DataClass implements Insertable<MoneySmsRow> {
           bool? manuallyIncluded,
           Value<String?> errorMessage = const Value.absent(),
           Value<String?> extractedTransactionId = const Value.absent(),
+          int? attemptCount,
+          Value<int?> cloudSyncedAtMs = const Value.absent(),
           int? createdAtMs,
           int? updatedAtMs}) =>
       MoneySmsRow(
@@ -2188,6 +2238,10 @@ class MoneySmsRow extends DataClass implements Insertable<MoneySmsRow> {
         extractedTransactionId: extractedTransactionId.present
             ? extractedTransactionId.value
             : this.extractedTransactionId,
+        attemptCount: attemptCount ?? this.attemptCount,
+        cloudSyncedAtMs: cloudSyncedAtMs.present
+            ? cloudSyncedAtMs.value
+            : this.cloudSyncedAtMs,
         createdAtMs: createdAtMs ?? this.createdAtMs,
         updatedAtMs: updatedAtMs ?? this.updatedAtMs,
       );
@@ -2210,6 +2264,12 @@ class MoneySmsRow extends DataClass implements Insertable<MoneySmsRow> {
       extractedTransactionId: data.extractedTransactionId.present
           ? data.extractedTransactionId.value
           : this.extractedTransactionId,
+      attemptCount: data.attemptCount.present
+          ? data.attemptCount.value
+          : this.attemptCount,
+      cloudSyncedAtMs: data.cloudSyncedAtMs.present
+          ? data.cloudSyncedAtMs.value
+          : this.cloudSyncedAtMs,
       createdAtMs:
           data.createdAtMs.present ? data.createdAtMs.value : this.createdAtMs,
       updatedAtMs:
@@ -2230,6 +2290,8 @@ class MoneySmsRow extends DataClass implements Insertable<MoneySmsRow> {
           ..write('manuallyIncluded: $manuallyIncluded, ')
           ..write('errorMessage: $errorMessage, ')
           ..write('extractedTransactionId: $extractedTransactionId, ')
+          ..write('attemptCount: $attemptCount, ')
+          ..write('cloudSyncedAtMs: $cloudSyncedAtMs, ')
           ..write('createdAtMs: $createdAtMs, ')
           ..write('updatedAtMs: $updatedAtMs')
           ..write(')'))
@@ -2248,6 +2310,8 @@ class MoneySmsRow extends DataClass implements Insertable<MoneySmsRow> {
       manuallyIncluded,
       errorMessage,
       extractedTransactionId,
+      attemptCount,
+      cloudSyncedAtMs,
       createdAtMs,
       updatedAtMs);
   @override
@@ -2264,6 +2328,8 @@ class MoneySmsRow extends DataClass implements Insertable<MoneySmsRow> {
           other.manuallyIncluded == this.manuallyIncluded &&
           other.errorMessage == this.errorMessage &&
           other.extractedTransactionId == this.extractedTransactionId &&
+          other.attemptCount == this.attemptCount &&
+          other.cloudSyncedAtMs == this.cloudSyncedAtMs &&
           other.createdAtMs == this.createdAtMs &&
           other.updatedAtMs == this.updatedAtMs);
 }
@@ -2279,6 +2345,8 @@ class MoneySmsRecordsCompanion extends UpdateCompanion<MoneySmsRow> {
   final Value<bool> manuallyIncluded;
   final Value<String?> errorMessage;
   final Value<String?> extractedTransactionId;
+  final Value<int> attemptCount;
+  final Value<int?> cloudSyncedAtMs;
   final Value<int> createdAtMs;
   final Value<int> updatedAtMs;
   const MoneySmsRecordsCompanion({
@@ -2292,6 +2360,8 @@ class MoneySmsRecordsCompanion extends UpdateCompanion<MoneySmsRow> {
     this.manuallyIncluded = const Value.absent(),
     this.errorMessage = const Value.absent(),
     this.extractedTransactionId = const Value.absent(),
+    this.attemptCount = const Value.absent(),
+    this.cloudSyncedAtMs = const Value.absent(),
     this.createdAtMs = const Value.absent(),
     this.updatedAtMs = const Value.absent(),
   });
@@ -2306,6 +2376,8 @@ class MoneySmsRecordsCompanion extends UpdateCompanion<MoneySmsRow> {
     this.manuallyIncluded = const Value.absent(),
     this.errorMessage = const Value.absent(),
     this.extractedTransactionId = const Value.absent(),
+    this.attemptCount = const Value.absent(),
+    this.cloudSyncedAtMs = const Value.absent(),
     required int createdAtMs,
     required int updatedAtMs,
   })  : threadId = Value(threadId),
@@ -2326,6 +2398,8 @@ class MoneySmsRecordsCompanion extends UpdateCompanion<MoneySmsRow> {
     Expression<bool>? manuallyIncluded,
     Expression<String>? errorMessage,
     Expression<String>? extractedTransactionId,
+    Expression<int>? attemptCount,
+    Expression<int>? cloudSyncedAtMs,
     Expression<int>? createdAtMs,
     Expression<int>? updatedAtMs,
   }) {
@@ -2341,6 +2415,8 @@ class MoneySmsRecordsCompanion extends UpdateCompanion<MoneySmsRow> {
       if (errorMessage != null) 'error_message': errorMessage,
       if (extractedTransactionId != null)
         'extracted_transaction_id': extractedTransactionId,
+      if (attemptCount != null) 'attempt_count': attemptCount,
+      if (cloudSyncedAtMs != null) 'cloud_synced_at_ms': cloudSyncedAtMs,
       if (createdAtMs != null) 'created_at_ms': createdAtMs,
       if (updatedAtMs != null) 'updated_at_ms': updatedAtMs,
     });
@@ -2357,6 +2433,8 @@ class MoneySmsRecordsCompanion extends UpdateCompanion<MoneySmsRow> {
       Value<bool>? manuallyIncluded,
       Value<String?>? errorMessage,
       Value<String?>? extractedTransactionId,
+      Value<int>? attemptCount,
+      Value<int?>? cloudSyncedAtMs,
       Value<int>? createdAtMs,
       Value<int>? updatedAtMs}) {
     return MoneySmsRecordsCompanion(
@@ -2371,6 +2449,8 @@ class MoneySmsRecordsCompanion extends UpdateCompanion<MoneySmsRow> {
       errorMessage: errorMessage ?? this.errorMessage,
       extractedTransactionId:
           extractedTransactionId ?? this.extractedTransactionId,
+      attemptCount: attemptCount ?? this.attemptCount,
+      cloudSyncedAtMs: cloudSyncedAtMs ?? this.cloudSyncedAtMs,
       createdAtMs: createdAtMs ?? this.createdAtMs,
       updatedAtMs: updatedAtMs ?? this.updatedAtMs,
     );
@@ -2410,6 +2490,12 @@ class MoneySmsRecordsCompanion extends UpdateCompanion<MoneySmsRow> {
       map['extracted_transaction_id'] =
           Variable<String>(extractedTransactionId.value);
     }
+    if (attemptCount.present) {
+      map['attempt_count'] = Variable<int>(attemptCount.value);
+    }
+    if (cloudSyncedAtMs.present) {
+      map['cloud_synced_at_ms'] = Variable<int>(cloudSyncedAtMs.value);
+    }
     if (createdAtMs.present) {
       map['created_at_ms'] = Variable<int>(createdAtMs.value);
     }
@@ -2432,6 +2518,8 @@ class MoneySmsRecordsCompanion extends UpdateCompanion<MoneySmsRow> {
           ..write('manuallyIncluded: $manuallyIncluded, ')
           ..write('errorMessage: $errorMessage, ')
           ..write('extractedTransactionId: $extractedTransactionId, ')
+          ..write('attemptCount: $attemptCount, ')
+          ..write('cloudSyncedAtMs: $cloudSyncedAtMs, ')
           ..write('createdAtMs: $createdAtMs, ')
           ..write('updatedAtMs: $updatedAtMs')
           ..write(')'))
@@ -4925,6 +5013,24 @@ class $BackfillStatesTable extends BackfillStates
   late final GeneratedColumn<String> lastError = GeneratedColumn<String>(
       'last_error', aliasedName, true,
       type: DriftSqlType.string, requiredDuringInsert: false);
+  static const VerificationMeta _scanWatermarkMsMeta =
+      const VerificationMeta('scanWatermarkMs');
+  @override
+  late final GeneratedColumn<int> scanWatermarkMs = GeneratedColumn<int>(
+      'scan_watermark_ms', aliasedName, true,
+      type: DriftSqlType.int, requiredDuringInsert: false);
+  static const VerificationMeta _scanFloorMsMeta =
+      const VerificationMeta('scanFloorMs');
+  @override
+  late final GeneratedColumn<int> scanFloorMs = GeneratedColumn<int>(
+      'scan_floor_ms', aliasedName, true,
+      type: DriftSqlType.int, requiredDuringInsert: false);
+  static const VerificationMeta _pausedUntilMsMeta =
+      const VerificationMeta('pausedUntilMs');
+  @override
+  late final GeneratedColumn<int> pausedUntilMs = GeneratedColumn<int>(
+      'paused_until_ms', aliasedName, true,
+      type: DriftSqlType.int, requiredDuringInsert: false);
   @override
   List<GeneratedColumn> get $columns => [
         id,
@@ -4941,7 +5047,10 @@ class $BackfillStatesTable extends BackfillStates
         startedAtMs,
         completedAtMs,
         currentBatchInfo,
-        lastError
+        lastError,
+        scanWatermarkMs,
+        scanFloorMs,
+        pausedUntilMs
       ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -5037,6 +5146,24 @@ class $BackfillStatesTable extends BackfillStates
       context.handle(_lastErrorMeta,
           lastError.isAcceptableOrUnknown(data['last_error']!, _lastErrorMeta));
     }
+    if (data.containsKey('scan_watermark_ms')) {
+      context.handle(
+          _scanWatermarkMsMeta,
+          scanWatermarkMs.isAcceptableOrUnknown(
+              data['scan_watermark_ms']!, _scanWatermarkMsMeta));
+    }
+    if (data.containsKey('scan_floor_ms')) {
+      context.handle(
+          _scanFloorMsMeta,
+          scanFloorMs.isAcceptableOrUnknown(
+              data['scan_floor_ms']!, _scanFloorMsMeta));
+    }
+    if (data.containsKey('paused_until_ms')) {
+      context.handle(
+          _pausedUntilMsMeta,
+          pausedUntilMs.isAcceptableOrUnknown(
+              data['paused_until_ms']!, _pausedUntilMsMeta));
+    }
     return context;
   }
 
@@ -5077,6 +5204,12 @@ class $BackfillStatesTable extends BackfillStates
           DriftSqlType.string, data['${effectivePrefix}current_batch_info']),
       lastError: attachedDatabase.typeMapping
           .read(DriftSqlType.string, data['${effectivePrefix}last_error']),
+      scanWatermarkMs: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}scan_watermark_ms']),
+      scanFloorMs: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}scan_floor_ms']),
+      pausedUntilMs: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}paused_until_ms']),
     );
   }
 
@@ -5103,6 +5236,9 @@ class BackfillStateRow extends DataClass
   final int? completedAtMs;
   final String? currentBatchInfo;
   final String? lastError;
+  final int? scanWatermarkMs;
+  final int? scanFloorMs;
+  final int? pausedUntilMs;
   const BackfillStateRow(
       {required this.id,
       required this.isRunning,
@@ -5118,7 +5254,10 @@ class BackfillStateRow extends DataClass
       this.startedAtMs,
       this.completedAtMs,
       this.currentBatchInfo,
-      this.lastError});
+      this.lastError,
+      this.scanWatermarkMs,
+      this.scanFloorMs,
+      this.pausedUntilMs});
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
@@ -5148,6 +5287,15 @@ class BackfillStateRow extends DataClass
     }
     if (!nullToAbsent || lastError != null) {
       map['last_error'] = Variable<String>(lastError);
+    }
+    if (!nullToAbsent || scanWatermarkMs != null) {
+      map['scan_watermark_ms'] = Variable<int>(scanWatermarkMs);
+    }
+    if (!nullToAbsent || scanFloorMs != null) {
+      map['scan_floor_ms'] = Variable<int>(scanFloorMs);
+    }
+    if (!nullToAbsent || pausedUntilMs != null) {
+      map['paused_until_ms'] = Variable<int>(pausedUntilMs);
     }
     return map;
   }
@@ -5181,6 +5329,15 @@ class BackfillStateRow extends DataClass
       lastError: lastError == null && nullToAbsent
           ? const Value.absent()
           : Value(lastError),
+      scanWatermarkMs: scanWatermarkMs == null && nullToAbsent
+          ? const Value.absent()
+          : Value(scanWatermarkMs),
+      scanFloorMs: scanFloorMs == null && nullToAbsent
+          ? const Value.absent()
+          : Value(scanFloorMs),
+      pausedUntilMs: pausedUntilMs == null && nullToAbsent
+          ? const Value.absent()
+          : Value(pausedUntilMs),
     );
   }
 
@@ -5204,6 +5361,9 @@ class BackfillStateRow extends DataClass
       completedAtMs: serializer.fromJson<int?>(json['completedAtMs']),
       currentBatchInfo: serializer.fromJson<String?>(json['currentBatchInfo']),
       lastError: serializer.fromJson<String?>(json['lastError']),
+      scanWatermarkMs: serializer.fromJson<int?>(json['scanWatermarkMs']),
+      scanFloorMs: serializer.fromJson<int?>(json['scanFloorMs']),
+      pausedUntilMs: serializer.fromJson<int?>(json['pausedUntilMs']),
     );
   }
   @override
@@ -5225,6 +5385,9 @@ class BackfillStateRow extends DataClass
       'completedAtMs': serializer.toJson<int?>(completedAtMs),
       'currentBatchInfo': serializer.toJson<String?>(currentBatchInfo),
       'lastError': serializer.toJson<String?>(lastError),
+      'scanWatermarkMs': serializer.toJson<int?>(scanWatermarkMs),
+      'scanFloorMs': serializer.toJson<int?>(scanFloorMs),
+      'pausedUntilMs': serializer.toJson<int?>(pausedUntilMs),
     };
   }
 
@@ -5243,7 +5406,10 @@ class BackfillStateRow extends DataClass
           Value<int?> startedAtMs = const Value.absent(),
           Value<int?> completedAtMs = const Value.absent(),
           Value<String?> currentBatchInfo = const Value.absent(),
-          Value<String?> lastError = const Value.absent()}) =>
+          Value<String?> lastError = const Value.absent(),
+          Value<int?> scanWatermarkMs = const Value.absent(),
+          Value<int?> scanFloorMs = const Value.absent(),
+          Value<int?> pausedUntilMs = const Value.absent()}) =>
       BackfillStateRow(
         id: id ?? this.id,
         isRunning: isRunning ?? this.isRunning,
@@ -5267,6 +5433,12 @@ class BackfillStateRow extends DataClass
             ? currentBatchInfo.value
             : this.currentBatchInfo,
         lastError: lastError.present ? lastError.value : this.lastError,
+        scanWatermarkMs: scanWatermarkMs.present
+            ? scanWatermarkMs.value
+            : this.scanWatermarkMs,
+        scanFloorMs: scanFloorMs.present ? scanFloorMs.value : this.scanFloorMs,
+        pausedUntilMs:
+            pausedUntilMs.present ? pausedUntilMs.value : this.pausedUntilMs,
       );
   BackfillStateRow copyWithCompanion(BackfillStatesCompanion data) {
     return BackfillStateRow(
@@ -5305,6 +5477,14 @@ class BackfillStateRow extends DataClass
           ? data.currentBatchInfo.value
           : this.currentBatchInfo,
       lastError: data.lastError.present ? data.lastError.value : this.lastError,
+      scanWatermarkMs: data.scanWatermarkMs.present
+          ? data.scanWatermarkMs.value
+          : this.scanWatermarkMs,
+      scanFloorMs:
+          data.scanFloorMs.present ? data.scanFloorMs.value : this.scanFloorMs,
+      pausedUntilMs: data.pausedUntilMs.present
+          ? data.pausedUntilMs.value
+          : this.pausedUntilMs,
     );
   }
 
@@ -5325,7 +5505,10 @@ class BackfillStateRow extends DataClass
           ..write('startedAtMs: $startedAtMs, ')
           ..write('completedAtMs: $completedAtMs, ')
           ..write('currentBatchInfo: $currentBatchInfo, ')
-          ..write('lastError: $lastError')
+          ..write('lastError: $lastError, ')
+          ..write('scanWatermarkMs: $scanWatermarkMs, ')
+          ..write('scanFloorMs: $scanFloorMs, ')
+          ..write('pausedUntilMs: $pausedUntilMs')
           ..write(')'))
         .toString();
   }
@@ -5346,7 +5529,10 @@ class BackfillStateRow extends DataClass
       startedAtMs,
       completedAtMs,
       currentBatchInfo,
-      lastError);
+      lastError,
+      scanWatermarkMs,
+      scanFloorMs,
+      pausedUntilMs);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -5365,7 +5551,10 @@ class BackfillStateRow extends DataClass
           other.startedAtMs == this.startedAtMs &&
           other.completedAtMs == this.completedAtMs &&
           other.currentBatchInfo == this.currentBatchInfo &&
-          other.lastError == this.lastError);
+          other.lastError == this.lastError &&
+          other.scanWatermarkMs == this.scanWatermarkMs &&
+          other.scanFloorMs == this.scanFloorMs &&
+          other.pausedUntilMs == this.pausedUntilMs);
 }
 
 class BackfillStatesCompanion extends UpdateCompanion<BackfillStateRow> {
@@ -5384,6 +5573,9 @@ class BackfillStatesCompanion extends UpdateCompanion<BackfillStateRow> {
   final Value<int?> completedAtMs;
   final Value<String?> currentBatchInfo;
   final Value<String?> lastError;
+  final Value<int?> scanWatermarkMs;
+  final Value<int?> scanFloorMs;
+  final Value<int?> pausedUntilMs;
   const BackfillStatesCompanion({
     this.id = const Value.absent(),
     this.isRunning = const Value.absent(),
@@ -5400,6 +5592,9 @@ class BackfillStatesCompanion extends UpdateCompanion<BackfillStateRow> {
     this.completedAtMs = const Value.absent(),
     this.currentBatchInfo = const Value.absent(),
     this.lastError = const Value.absent(),
+    this.scanWatermarkMs = const Value.absent(),
+    this.scanFloorMs = const Value.absent(),
+    this.pausedUntilMs = const Value.absent(),
   });
   BackfillStatesCompanion.insert({
     this.id = const Value.absent(),
@@ -5417,6 +5612,9 @@ class BackfillStatesCompanion extends UpdateCompanion<BackfillStateRow> {
     this.completedAtMs = const Value.absent(),
     this.currentBatchInfo = const Value.absent(),
     this.lastError = const Value.absent(),
+    this.scanWatermarkMs = const Value.absent(),
+    this.scanFloorMs = const Value.absent(),
+    this.pausedUntilMs = const Value.absent(),
   });
   static Insertable<BackfillStateRow> custom({
     Expression<int>? id,
@@ -5434,6 +5632,9 @@ class BackfillStatesCompanion extends UpdateCompanion<BackfillStateRow> {
     Expression<int>? completedAtMs,
     Expression<String>? currentBatchInfo,
     Expression<String>? lastError,
+    Expression<int>? scanWatermarkMs,
+    Expression<int>? scanFloorMs,
+    Expression<int>? pausedUntilMs,
   }) {
     return RawValuesInsertable({
       if (id != null) 'id': id,
@@ -5453,6 +5654,9 @@ class BackfillStatesCompanion extends UpdateCompanion<BackfillStateRow> {
       if (completedAtMs != null) 'completed_at_ms': completedAtMs,
       if (currentBatchInfo != null) 'current_batch_info': currentBatchInfo,
       if (lastError != null) 'last_error': lastError,
+      if (scanWatermarkMs != null) 'scan_watermark_ms': scanWatermarkMs,
+      if (scanFloorMs != null) 'scan_floor_ms': scanFloorMs,
+      if (pausedUntilMs != null) 'paused_until_ms': pausedUntilMs,
     });
   }
 
@@ -5471,7 +5675,10 @@ class BackfillStatesCompanion extends UpdateCompanion<BackfillStateRow> {
       Value<int?>? startedAtMs,
       Value<int?>? completedAtMs,
       Value<String?>? currentBatchInfo,
-      Value<String?>? lastError}) {
+      Value<String?>? lastError,
+      Value<int?>? scanWatermarkMs,
+      Value<int?>? scanFloorMs,
+      Value<int?>? pausedUntilMs}) {
     return BackfillStatesCompanion(
       id: id ?? this.id,
       isRunning: isRunning ?? this.isRunning,
@@ -5489,6 +5696,9 @@ class BackfillStatesCompanion extends UpdateCompanion<BackfillStateRow> {
       completedAtMs: completedAtMs ?? this.completedAtMs,
       currentBatchInfo: currentBatchInfo ?? this.currentBatchInfo,
       lastError: lastError ?? this.lastError,
+      scanWatermarkMs: scanWatermarkMs ?? this.scanWatermarkMs,
+      scanFloorMs: scanFloorMs ?? this.scanFloorMs,
+      pausedUntilMs: pausedUntilMs ?? this.pausedUntilMs,
     );
   }
 
@@ -5541,6 +5751,15 @@ class BackfillStatesCompanion extends UpdateCompanion<BackfillStateRow> {
     if (lastError.present) {
       map['last_error'] = Variable<String>(lastError.value);
     }
+    if (scanWatermarkMs.present) {
+      map['scan_watermark_ms'] = Variable<int>(scanWatermarkMs.value);
+    }
+    if (scanFloorMs.present) {
+      map['scan_floor_ms'] = Variable<int>(scanFloorMs.value);
+    }
+    if (pausedUntilMs.present) {
+      map['paused_until_ms'] = Variable<int>(pausedUntilMs.value);
+    }
     return map;
   }
 
@@ -5561,7 +5780,10 @@ class BackfillStatesCompanion extends UpdateCompanion<BackfillStateRow> {
           ..write('startedAtMs: $startedAtMs, ')
           ..write('completedAtMs: $completedAtMs, ')
           ..write('currentBatchInfo: $currentBatchInfo, ')
-          ..write('lastError: $lastError')
+          ..write('lastError: $lastError, ')
+          ..write('scanWatermarkMs: $scanWatermarkMs, ')
+          ..write('scanFloorMs: $scanFloorMs, ')
+          ..write('pausedUntilMs: $pausedUntilMs')
           ..write(')'))
         .toString();
   }
@@ -6989,6 +7211,8 @@ typedef $$MoneySmsRecordsTableCreateCompanionBuilder = MoneySmsRecordsCompanion
   Value<bool> manuallyIncluded,
   Value<String?> errorMessage,
   Value<String?> extractedTransactionId,
+  Value<int> attemptCount,
+  Value<int?> cloudSyncedAtMs,
   required int createdAtMs,
   required int updatedAtMs,
 });
@@ -7004,6 +7228,8 @@ typedef $$MoneySmsRecordsTableUpdateCompanionBuilder = MoneySmsRecordsCompanion
   Value<bool> manuallyIncluded,
   Value<String?> errorMessage,
   Value<String?> extractedTransactionId,
+  Value<int> attemptCount,
+  Value<int?> cloudSyncedAtMs,
   Value<int> createdAtMs,
   Value<int> updatedAtMs,
 });
@@ -7047,6 +7273,13 @@ class $$MoneySmsRecordsTableFilterComposer
 
   ColumnFilters<String> get extractedTransactionId => $composableBuilder(
       column: $table.extractedTransactionId,
+      builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get attemptCount => $composableBuilder(
+      column: $table.attemptCount, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get cloudSyncedAtMs => $composableBuilder(
+      column: $table.cloudSyncedAtMs,
       builder: (column) => ColumnFilters(column));
 
   ColumnFilters<int> get createdAtMs => $composableBuilder(
@@ -7098,6 +7331,14 @@ class $$MoneySmsRecordsTableOrderingComposer
       column: $table.extractedTransactionId,
       builder: (column) => ColumnOrderings(column));
 
+  ColumnOrderings<int> get attemptCount => $composableBuilder(
+      column: $table.attemptCount,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get cloudSyncedAtMs => $composableBuilder(
+      column: $table.cloudSyncedAtMs,
+      builder: (column) => ColumnOrderings(column));
+
   ColumnOrderings<int> get createdAtMs => $composableBuilder(
       column: $table.createdAtMs, builder: (column) => ColumnOrderings(column));
 
@@ -7144,6 +7385,12 @@ class $$MoneySmsRecordsTableAnnotationComposer
   GeneratedColumn<String> get extractedTransactionId => $composableBuilder(
       column: $table.extractedTransactionId, builder: (column) => column);
 
+  GeneratedColumn<int> get attemptCount => $composableBuilder(
+      column: $table.attemptCount, builder: (column) => column);
+
+  GeneratedColumn<int> get cloudSyncedAtMs => $composableBuilder(
+      column: $table.cloudSyncedAtMs, builder: (column) => column);
+
   GeneratedColumn<int> get createdAtMs => $composableBuilder(
       column: $table.createdAtMs, builder: (column) => column);
 
@@ -7188,6 +7435,8 @@ class $$MoneySmsRecordsTableTableManager extends RootTableManager<
             Value<bool> manuallyIncluded = const Value.absent(),
             Value<String?> errorMessage = const Value.absent(),
             Value<String?> extractedTransactionId = const Value.absent(),
+            Value<int> attemptCount = const Value.absent(),
+            Value<int?> cloudSyncedAtMs = const Value.absent(),
             Value<int> createdAtMs = const Value.absent(),
             Value<int> updatedAtMs = const Value.absent(),
           }) =>
@@ -7202,6 +7451,8 @@ class $$MoneySmsRecordsTableTableManager extends RootTableManager<
             manuallyIncluded: manuallyIncluded,
             errorMessage: errorMessage,
             extractedTransactionId: extractedTransactionId,
+            attemptCount: attemptCount,
+            cloudSyncedAtMs: cloudSyncedAtMs,
             createdAtMs: createdAtMs,
             updatedAtMs: updatedAtMs,
           ),
@@ -7216,6 +7467,8 @@ class $$MoneySmsRecordsTableTableManager extends RootTableManager<
             Value<bool> manuallyIncluded = const Value.absent(),
             Value<String?> errorMessage = const Value.absent(),
             Value<String?> extractedTransactionId = const Value.absent(),
+            Value<int> attemptCount = const Value.absent(),
+            Value<int?> cloudSyncedAtMs = const Value.absent(),
             required int createdAtMs,
             required int updatedAtMs,
           }) =>
@@ -7230,6 +7483,8 @@ class $$MoneySmsRecordsTableTableManager extends RootTableManager<
             manuallyIncluded: manuallyIncluded,
             errorMessage: errorMessage,
             extractedTransactionId: extractedTransactionId,
+            attemptCount: attemptCount,
+            cloudSyncedAtMs: cloudSyncedAtMs,
             createdAtMs: createdAtMs,
             updatedAtMs: updatedAtMs,
           ),
@@ -8622,6 +8877,9 @@ typedef $$BackfillStatesTableCreateCompanionBuilder = BackfillStatesCompanion
   Value<int?> completedAtMs,
   Value<String?> currentBatchInfo,
   Value<String?> lastError,
+  Value<int?> scanWatermarkMs,
+  Value<int?> scanFloorMs,
+  Value<int?> pausedUntilMs,
 });
 typedef $$BackfillStatesTableUpdateCompanionBuilder = BackfillStatesCompanion
     Function({
@@ -8640,6 +8898,9 @@ typedef $$BackfillStatesTableUpdateCompanionBuilder = BackfillStatesCompanion
   Value<int?> completedAtMs,
   Value<String?> currentBatchInfo,
   Value<String?> lastError,
+  Value<int?> scanWatermarkMs,
+  Value<int?> scanFloorMs,
+  Value<int?> pausedUntilMs,
 });
 
 class $$BackfillStatesTableFilterComposer
@@ -8701,6 +8962,16 @@ class $$BackfillStatesTableFilterComposer
 
   ColumnFilters<String> get lastError => $composableBuilder(
       column: $table.lastError, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get scanWatermarkMs => $composableBuilder(
+      column: $table.scanWatermarkMs,
+      builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get scanFloorMs => $composableBuilder(
+      column: $table.scanFloorMs, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get pausedUntilMs => $composableBuilder(
+      column: $table.pausedUntilMs, builder: (column) => ColumnFilters(column));
 }
 
 class $$BackfillStatesTableOrderingComposer
@@ -8764,6 +9035,17 @@ class $$BackfillStatesTableOrderingComposer
 
   ColumnOrderings<String> get lastError => $composableBuilder(
       column: $table.lastError, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get scanWatermarkMs => $composableBuilder(
+      column: $table.scanWatermarkMs,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get scanFloorMs => $composableBuilder(
+      column: $table.scanFloorMs, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get pausedUntilMs => $composableBuilder(
+      column: $table.pausedUntilMs,
+      builder: (column) => ColumnOrderings(column));
 }
 
 class $$BackfillStatesTableAnnotationComposer
@@ -8819,6 +9101,15 @@ class $$BackfillStatesTableAnnotationComposer
 
   GeneratedColumn<String> get lastError =>
       $composableBuilder(column: $table.lastError, builder: (column) => column);
+
+  GeneratedColumn<int> get scanWatermarkMs => $composableBuilder(
+      column: $table.scanWatermarkMs, builder: (column) => column);
+
+  GeneratedColumn<int> get scanFloorMs => $composableBuilder(
+      column: $table.scanFloorMs, builder: (column) => column);
+
+  GeneratedColumn<int> get pausedUntilMs => $composableBuilder(
+      column: $table.pausedUntilMs, builder: (column) => column);
 }
 
 class $$BackfillStatesTableTableManager extends RootTableManager<
@@ -8863,6 +9154,9 @@ class $$BackfillStatesTableTableManager extends RootTableManager<
             Value<int?> completedAtMs = const Value.absent(),
             Value<String?> currentBatchInfo = const Value.absent(),
             Value<String?> lastError = const Value.absent(),
+            Value<int?> scanWatermarkMs = const Value.absent(),
+            Value<int?> scanFloorMs = const Value.absent(),
+            Value<int?> pausedUntilMs = const Value.absent(),
           }) =>
               BackfillStatesCompanion(
             id: id,
@@ -8880,6 +9174,9 @@ class $$BackfillStatesTableTableManager extends RootTableManager<
             completedAtMs: completedAtMs,
             currentBatchInfo: currentBatchInfo,
             lastError: lastError,
+            scanWatermarkMs: scanWatermarkMs,
+            scanFloorMs: scanFloorMs,
+            pausedUntilMs: pausedUntilMs,
           ),
           createCompanionCallback: ({
             Value<int> id = const Value.absent(),
@@ -8897,6 +9194,9 @@ class $$BackfillStatesTableTableManager extends RootTableManager<
             Value<int?> completedAtMs = const Value.absent(),
             Value<String?> currentBatchInfo = const Value.absent(),
             Value<String?> lastError = const Value.absent(),
+            Value<int?> scanWatermarkMs = const Value.absent(),
+            Value<int?> scanFloorMs = const Value.absent(),
+            Value<int?> pausedUntilMs = const Value.absent(),
           }) =>
               BackfillStatesCompanion.insert(
             id: id,
@@ -8914,6 +9214,9 @@ class $$BackfillStatesTableTableManager extends RootTableManager<
             completedAtMs: completedAtMs,
             currentBatchInfo: currentBatchInfo,
             lastError: lastError,
+            scanWatermarkMs: scanWatermarkMs,
+            scanFloorMs: scanFloorMs,
+            pausedUntilMs: pausedUntilMs,
           ),
           withReferenceMapper: (p0) => p0
               .map((e) => (
